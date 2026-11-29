@@ -180,9 +180,18 @@ async function currentUser(request, env) {
      FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token = ?`,
   ).bind(hash).first();
   if (!row) return null;
-  if (row.expires < Date.now()) {
+  const now = Date.now();
+  if (row.expires < now) {
     await env.DB.prepare('DELETE FROM sessions WHERE token = ?').bind(hash).run();
     return null;
+  }
+  /* Expiration glissante : chaque usage repousse la date de trente jours, donc
+     seule une session réellement inutilisée finit par expirer. L'écriture est
+     limitée à une fois par heure par session pour ne pas alourdir chaque
+     requête : tant que la date est proche du maximum, il n'y a rien à faire. */
+  if (Number(row.expires) - now < SESSION_DAYS * 86400000 - 3600000) {
+    await env.DB.prepare('UPDATE sessions SET expires = ? WHERE token = ?')
+      .bind(now + SESSION_DAYS * 86400000, hash).run();
   }
   return { id: row.id, email: row.email, phone: row.phone, phoneVerified: !!Number(row.phone_verified), name: row.name || null, ownerId: row.owner_id || null, role: row.role || 'owner', perms: parsePerms(row.perms), totp: !!Number(row.totp_on), premiumUntil: Number(row.premium_until) || 0 };
 }
@@ -197,6 +206,13 @@ async function createSession(env, userId, request) {
   const ua = String((request && request.headers.get('user-agent')) || '').slice(0, 200);
   await env.DB.prepare('INSERT INTO sessions (token, user_id, expires, created, ip, ua) VALUES (?, ?, ?, ?, ?, ?)')
     .bind(await sha256(token), userId, expires, Date.now(), ip, ua).run();
+  /* Cinq appareils au plus par compte : au-delà, la session la plus ancienne
+     est fermée. Une boutique n'a jamais besoin de dix téléphones connectés, et
+     une liste trop longue rend la révocation illisible. La plus récente (celle
+     qu'on vient d'ouvrir) reste toujours dans les cinq. */
+  await env.DB.prepare(
+    'DELETE FROM sessions WHERE user_id = ? AND token NOT IN (SELECT token FROM sessions WHERE user_id = ? ORDER BY COALESCE(created, 0) DESC, expires DESC LIMIT 5)',
+  ).bind(userId, userId).run();
   return `ac_session=${token}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${SESSION_DAYS * 86400}`;
 }
 
@@ -751,6 +767,37 @@ async function tooMany(env, key, limit, windowMs) {
   if (row.hits >= limit) return true;
   await env.DB.prepare('UPDATE throttle SET hits = hits + 1 WHERE key = ?').bind(key).run();
   return false;
+}
+
+/* Entretien de la base : sessions expirées, codes périmés, compteurs de
+   limitation et invitations dépassées sont effacés au fil des requêtes. Un
+   Worker n'a pas de tâche de fond garantie : la purge profite donc d'une
+   requête, au plus une fois par jour (une seule ligne app_config la date). */
+let purgeMark = 0;
+async function purgeExpired(env) {
+  const now = Date.now();
+  if (now - purgeMark < 3600000) return;
+  purgeMark = now;
+  try {
+    const last = await env.DB.prepare("SELECT value FROM app_config WHERE key = 'purgeAt'").first();
+    if (last && now - Number(last.value) < 86400000) return;
+    await env.DB.prepare("INSERT INTO app_config (key, value) VALUES ('purgeAt', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
+      .bind(String(now)).run();
+    await env.DB.batch([
+      env.DB.prepare('DELETE FROM sessions WHERE expires < ?').bind(now),
+      env.DB.prepare('DELETE FROM resets WHERE expires < ?').bind(now),
+      env.DB.prepare('DELETE FROM reset_codes WHERE expires < ?').bind(now),
+      env.DB.prepare('DELETE FROM phone_codes WHERE expires < ?').bind(now),
+      env.DB.prepare('DELETE FROM throttle WHERE reset < ?').bind(now),
+      env.DB.prepare('DELETE FROM invites WHERE expires < ?').bind(now),
+      /* Copies de factures que plus personne n'ouvre : même règle que lors de
+         la publication, pour qu'un compte inactif ne les garde pas à vie. */
+      env.DB.prepare('DELETE FROM public_docs WHERE updated < ?').bind(now - 400 * 86400000),
+    ]);
+  } catch (e) {
+    /* Un entretien raté ne doit jamais faire échouer la requête du commerçant. */
+    console.warn('purge', e && e.message);
+  }
 }
 
 async function readBody(request) {
@@ -2793,6 +2840,9 @@ export default {
     if (url.pathname.startsWith('/api/')) {
       if (!env.DB) return json({ error: 'database' }, 500);
       await ensureSchema(env);
+      /* Nettoyage quotidien, sans cron à configurer : lancé en arrière-plan
+         pour ne pas retarder la réponse. */
+      if (ctx && ctx.waitUntil) ctx.waitUntil(purgeExpired(env));
       /* Stripe n'envoie ni cookie ni origine : c'est sa signature qui protège
          le webhook, pas le contrôle d'origine. */
       const isHook = url.pathname === '/api/stripe/webhook' || url.pathname === '/api/payments/hook';

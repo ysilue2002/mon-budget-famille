@@ -105,7 +105,9 @@ indicatif pays. Un même numéro ne peut pas servir à deux comptes.
   téléphone et un mot de passe de huit caractères minimum.
 - Le mot de passe est haché en PBKDF2-SHA256 (100 000 tours, sel aléatoire) et
   n'est jamais stocké en clair.
-- La session est un cookie `HttpOnly`, `Secure`, valable 30 jours.
+- La session est un cookie `HttpOnly`, `Secure`, valable 30 jours. La date est
+  repoussée à chaque usage : seule une session inutilisée pendant 30 jours
+  expire d'elle-même. Un compte garde au plus cinq sessions (voir plus bas).
 - Une adresse déjà utilisée est refusée, même écrite en majuscules.
 - Une fois connecté, chaque saisie est envoyée au serveur 1,2 seconde plus
   tard ; l'indicateur en haut à droite passe à « sauvegardé ».
@@ -167,7 +169,8 @@ Essai complet, avec de vrais clics et de vraies requêtes :
 4. Les données sont stockées en un seul bloc JSON par compte, ce qui suffit pour
    une boutique mais pas pour des milliers d'écritures.
 5. La publicité reste éteinte sans identifiant AdSense ou sans couple
-   Monetag (URL du tag + zone) réglé dans `/admin`.
+   Monetag (une seule balise `<script>` copiée du tableau de bord) réglé dans
+   `/admin`.
 6. **La production Sites remplace l'ancien site Render** : nouvelle adresse et
    base de données séparée (les comptes créés en aperçu n'y sont pas).
 7. **Le compte est obligatoire** : la première ouverture demande une connexion
@@ -179,18 +182,23 @@ Essai complet, avec de vrais clics et de vraies requêtes :
 Deux fournisseurs possibles, réglés dans `/admin` → Réglages → Publicité :
 
 - **Google AdSense** : identifiant éditeur `ca-pub-…` et deux emplacements.
-- **Monetag** : le tag « In-Page Push » ou « Vignette » copié du tableau de
-  bord, collé en entier. Il doit être une seule balise `<script>` à source
-  https, sans code en ligne ; seuls `src`, `async`, `defer`, `crossorigin` et
-  les attributs `data-*` sont recréés. Il est chargé une fois dans l'en-tête.
+- **Monetag** : le tag « In-Page Push » ou « Vignette » copié **tel quel**
+  depuis le tableau de bord et collé en entier. Ce n'est ni une URL de zone ni
+  un identifiant à part dans l'application. Il doit être une seule balise
+  `<script>` à source https, sans code en ligne ; seuls `src`, `async`,
+  `defer`, `crossorigin` et les attributs `data-*` sont recréés. Il est chargé
+  une fois dans l'en-tête.
 
 Rien n'est demandé au fournisseur tant que la case « Afficher la publicité »
 n'est pas cochée, que le commerçant n'a pas accepté le bandeau de consentement
-et, pour Monetag, que l'appareil n'est pas un compte Premium ou hors ligne. Le
-service worker de l'application reste le sien : le format Monetag « service
-worker » (fichier `sw.js` à la racine) n'est pas utilisé, car il remplacerait
-le hors-ligne et donnerait à un script tiers le contrôle de toutes les
-requêtes du site.
+et, pour Monetag, que l'appareil n'est pas un compte Premium ou hors ligne.
+
+**Le service worker n'est pas celui de Monetag.** Le format Monetag « service
+worker » (fichier `sw.js` à la racine) est refusé par l'administration : il
+s'installerait sur la même portée que celui de l'application, remplacerait le
+hors-ligne et donnerait à un script tiers le contrôle de toutes les requêtes
+du site. La publicité Monetag ne fonctionne donc que par tag dans la page, pas
+par notifications push.
 
 ## Mot de passe oublié
 
@@ -295,6 +303,10 @@ ferme cette session seule. Aucun jeton n'est renvoyé : l'identifiant affiché
 est un préfixe de dix signes de l'empreinte SHA-256 du jeton, et la session
 courante ne peut pas être fermée par ce bouton (il faut « Se déconnecter »).
 
+Un compte garde **au plus cinq sessions** : une sixième connexion ferme la
+plus ancienne sans rien demander. La liste reste donc courte et lisible, et un
+jeton oublié sur un téléphone prêté ne survit pas indéfiniment.
+
 ## Sécurité
 
 Ce qui protège déjà l'application :
@@ -302,8 +314,13 @@ Ce qui protège déjà l'application :
 - **Mots de passe** : PBKDF2-SHA256, 100 000 tours, sel unique par compte,
   comparaison à temps constant. Jamais stocké ni journalisé en clair.
 - **Sessions** : jeton aléatoire de 32 octets, stocké haché, cookie `HttpOnly`,
-  `Secure`, `SameSite=Lax`, expiration 30 jours en base. Changer le mot de passe
-  ferme toutes les autres sessions.
+  `Secure`, `SameSite=Lax`, expiration 30 jours en base, repoussée à chaque
+  usage. Cinq sessions au plus par compte (la plus ancienne est fermée).
+  Changer le mot de passe ferme toutes les autres sessions.
+- **Données périmées** : sessions expirées, codes de réinitialisation et de
+  vérification dépassés, invitations échues, copies de factures anciennes et
+  compteurs de limitation sont effacés automatiquement, au plus une fois par
+  jour, à l'occasion d'une requête (aucun cron à configurer).
 - **Administration** : cookie signé séparé (`SameSite=Strict`, 8 heures), code
   d'administration comparé par empreinte, second facteur TOTP facultatif avec
   anti-rejeu, huit codes de secours à usage unique, verrou après 8 essais par
@@ -342,6 +359,15 @@ Corrigé lors du dernier contrôle :
 7. La CSP de `/admin` autorise nommément le beacon de mesure Cloudflare
    (`static.cloudflareinsights.com`) : plus d'erreur de blocage dans la console
    de l'administration, sans élargir la politique à d'autres tiers.
+8. Documentation Monetag corrigée : plus de « couple URL + zone » (qui
+   n'existe pas dans l'administration), un seul tag `<script>` collé en entier,
+   et le format « service worker » expliqué comme volontairement refusé.
+9. Cinq sessions au plus par compte : une nouvelle connexion ferme la plus
+   ancienne, sans rien demander à la boutique.
+10. Expiration glissante : chaque usage repousse la session de 30 jours, donc
+    seule une session réellement inutilisée expire.
+11. Purge automatique des données périmées (sessions, codes, invitations,
+    compteurs), au plus une fois par jour et sans cron à configurer.
 
 Restes connus : la réinitialisation 2FA est un geste manuel de
 l'administration (pas d'auto-service après vérification) ; pas de liste de
@@ -358,8 +384,9 @@ sécurité n'envoie pas encore d'alerte (il se consulte et s'exporte).
    une petite ligne du journal, pour ne pas le découvrir par un client bloqué.
 5. **Alerter** le patron (e-mail ou WhatsApp) quand une connexion vient d'un
    nouvel appareil, ou après trois codes 2FA refusés.
-6. Durcir encore les sessions : expiration plus courte pour les comptes
-   sensibles, et liste des appareils connectés (date, dernière activité).
+6. Durcir encore les sessions : durée plus courte pour les comptes sensibles,
+   et « dernière activité » par appareil (elle n'est pas encore affichée ;
+   seule la date d'ouverture l'est).
 7. Journal de sécurité exportable en CSV pour les litiges avec un vendeur :
    fait ; restent les alertes et un envoi périodique à l'administration.
 
