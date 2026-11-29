@@ -221,6 +221,28 @@ propose l'assistance ; aucune donnée n'est modifiée. L'onglet Réglages de
    vérifié » sous chaque boutique, et le compte de numéros vérifiés en tête de
    liste : on sait qui peut se dépanner seul.
 
+## Double authentification du commerçant
+
+1. Réglages → Mon compte → « Activer la double authentification ». Le mot de
+   passe actuel est redemandé, puis un **secret Base32** et un lien
+   `otpauth://` sont affichés : on les saisit dans Google Authenticator, Aegis,
+   Authy ou équivalent.
+2. Un premier **code à 6 chiffres** confirme que le téléphone est déjà
+   configuré ; le serveur ne l'active qu'après cette preuve.
+3. Huit **codes de secours** sont affichés une seule fois. Chacun ne sert
+   qu'une fois et remplace le code à 6 chiffres si le téléphone est perdu.
+4. À la connexion, le mot de passe seul ne crée plus de session : le code est
+   demandé dans le même formulaire. Un code déjà utilisé est refusé (compteur
+   de pas de temps retenu en base).
+5. Pour désactiver : mot de passe **et** code (ou code de secours). Une session
+   laissée ouverte ne suffit donc pas à retirer la serrure.
+6. Les erreurs de code comptent dans les mêmes plafonds que la connexion
+   (10 essais par identifiant, 100 par IP, 10 par compte, 15 minutes).
+
+Limite : un code de secours perdu avec le téléphone oblige encore à passer par
+l'assistance ; il n'y a pas de réinitialisation 2FA à distance dans
+l'administration.
+
 ## Sécurité
 
 Ce qui protège déjà l'application :
@@ -266,10 +288,10 @@ Corrigé lors du dernier contrôle :
    les articles, et le compteur d'essais du code SMS est incrémenté avant
    comparaison (pas de contournement par requêtes simultanées).
 
-Restes connus : pas de second facteur pour les commerçants (seulement pour
-l'admin) ; pas de liste de révocation d'IP ni de CAPTCHA ; l'e-mail et le SMS ne
-sont pas branchés en production, donc la récupération passe encore par
-l'assistance.
+Restes connus : pas de réinitialisation 2FA à distance depuis
+l'administration (téléphone **et** codes de secours perdus = assistance) ; pas
+de liste de révocation d'IP ni de CAPTCHA ; l'e-mail et le SMS ne sont pas
+branchés en production, donc la récupération passe encore par l'assistance.
 
 ## Prochaines étapes
 
@@ -278,8 +300,11 @@ l'assistance.
 3. Envoyer les relances clients par SMS, pas seulement les codes.
 4. Suivre les **échecs d'envoi SMS** (fournisseur en panne, crédit épuisé) dans
    une petite ligne du journal, pour ne pas le découvrir par un client bloqué.
-5. Proposer un **second facteur facultatif** aux commerçants (TOTP, comme
-   l'admin), pour les boutiques qui manipulent de gros montants.
+5. Permettre à l'administration de **réinitialiser la 2FA** d'une boutique
+   après vérification d'identité, pour les cas où téléphone et codes de secours
+   sont perdus ensemble.
+6. Journal de sécurité par compte (connexions, échecs 2FA, changements de mot
+   de passe) consultable par le patron.
 
 ## Dépôt GitHub
 

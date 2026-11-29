@@ -43,6 +43,10 @@ minutes). L'onglet Réglages de `/admin` donne les cinq étapes de branchement e
 un bouton « Envoyer un SMS d'essai » qui ne demande aucune perte de mot de
 passe pour tester la clé.
 
+Les commerçants peuvent activer une **double authentification** (TOTP, code à
+6 chiffres) depuis Réglages → Mon compte, avec huit codes de secours affichés
+une seule fois. Le mot de passe seul n'ouvre alors plus de session.
+
 L'adresse du support se règle dans `/admin` (onglet Réglages) : numéro WhatsApp
 et, en repli, e-mail du support. Ni l'un ni l'autre n'est écrit dans le code.
 

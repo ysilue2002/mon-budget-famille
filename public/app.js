@@ -3443,6 +3443,10 @@ function settingsModal() {
   if (hideAcc) hideAcc.onchange = () => { setAccountHidden(hideAcc.checked); d.remove(); settingsModal(); };
   const verifyBtn = d.querySelector('#acVerify');
   if (verifyBtn) verifyBtn.onclick = () => { d.remove(); verifyPhoneModal(false); };
+  const totpOn = d.querySelector('#acTotpOn');
+  if (totpOn) totpOn.onclick = () => { d.remove(); totpSetupModal(); };
+  const totpOff = d.querySelector('#acTotpOff');
+  if (totpOff) totpOff.onclick = () => { d.remove(); totpDisableModal(); };
   loadTeam(d.querySelector('#teamBox'));
   const ckState = d.querySelector('#ckState');
   if (ckState) {
@@ -4016,7 +4020,7 @@ function storedMe() {
 }
 function rememberMe(user) {
   try {
-    if (user) localStorage.setItem(KEY + '.me', JSON.stringify({ id: user.id, email: user.email || null, phone: user.phone || null, phoneVerified: !!user.phoneVerified, name: user.name || null, role: user.role || 'owner', ownerId: user.ownerId || null, perms: user.perms || null, premiumUntil: Number(user.premiumUntil) || 0 }));
+    if (user) localStorage.setItem(KEY + '.me', JSON.stringify({ id: user.id, email: user.email || null, phone: user.phone || null, phoneVerified: !!user.phoneVerified, totp: !!user.totp, name: user.name || null, role: user.role || 'owner', ownerId: user.ownerId || null, perms: user.perms || null, premiumUntil: Number(user.premiumUntil) || 0 }));
     else localStorage.removeItem(KEY + '.me');
   } catch {}
 }
@@ -4153,8 +4157,10 @@ async function signup(mode, identifier, password) {
   await pushNow();
   return null;
 }
-async function login(identifier, password) {
-  const r = await api('/api/login', 'POST', { login: identifier, password });
+async function login(identifier, password, code) {
+  const body = { login: identifier, password };
+  if (code) body.totp = code;
+  const r = await api('/api/login', 'POST', body);
   if (!r.ok) return (r.data && r.data.error) || 'server';
   me = r.data.user;
   await pullNow(true);
@@ -4194,6 +4200,10 @@ function accountHTML() {
   if (me) {
     return `<div class="row"><div><div class="t">${esc(me.email || me.phone || '')}</div><div class="s">${me.email && me.phone ? esc(me.phone) : (me.email ? T('byEmail') : T('byPhone'))}</div></div><div class="right"><span class="tag ok">${T('cloudOn')}</span></div></div>
       ${me.phone ? (me.phoneVerified ? `<p class="hint ok">${T('verifyOk')}</p>` : SMS_ON ? `<p class="hint">${T('verifyPendingHint')}</p><button class="btn out" id="acVerify">${T('verifyNumber')}</button>` : '') : ''}
+      <h3 style="margin-top:16px">${T('totpTitle')}</h3>
+      ${me.totp
+        ? `<p class="hint ok">${T('totpOn')}</p><button class="btn out" id="acTotpOff">${T('totpDisable')}</button>`
+        : `<p class="hint">${T('totpHint')}</p><button class="btn out" id="acTotpOn">${T('totpEnable')}</button>`}
       <p class="hint">${T('lastSaved')} ${clock(db.meta.lastSync)}</p>
       <button class="btn out" data-act="syncNow">${T('syncNow')}</button>
       <button class="btn out" data-act="logout">${T('signOut')}</button>
@@ -4215,6 +4225,7 @@ function accountHTML() {
     <h3 style="margin-top:16px">${T('signIn')}</h3>
     <label>${T('loginId')}</label><input id="acLoginId" type="text" autocomplete="username">
     <label>${T('password')}</label><input id="acLoginPass" type="password" autocomplete="current-password">
+    <label id="acTotpLabel" style="display:none">${T('totpCode')}</label><input id="acTotp" inputmode="numeric" maxlength="9" autocomplete="one-time-code" spellcheck="false" placeholder="123456" style="display:none">
     <button class="btn out" id="acLogin">${T('signIn')}</button>
     <button class="btn out" id="acForgot">${T('forgot')}</button>
     <p class="hint">${T('accountHint')}</p><p class="err" id="acErr"></p>`;
@@ -4255,7 +4266,15 @@ function wireAccount(d) {
     const identifier = d.querySelector('#acLoginId').value.trim();
     const pass = d.querySelector('#acLoginPass').value;
     if (!identifier || !pass) { err.textContent = T('badCredentials'); return; }
-    const e = await login(identifier, pass);
+    const code = d.querySelector('#acTotp').value.trim();
+    const e = await login(identifier, pass, code);
+    if (e === 'totp') {
+      d.querySelector('#acTotpLabel').style.display = '';
+      d.querySelector('#acTotp').style.display = '';
+      err.textContent = T('totpNeed');
+      d.querySelector('#acTotp').focus();
+      return;
+    }
     if (e) { err.textContent = T('badCredentials'); return; }
     d.remove(); render();
   };
@@ -4374,6 +4393,78 @@ function verifyPhoneModal(sent = false, done = null) {
   /* À l'ouverture depuis les réglages, le code part tout de suite : le geste
      de l'utilisateur est déjà la demande. */
   if (!sent) start();
+}
+/* Double authentification du commerçant : un secret à recopier dans une
+   application (Google Authenticator, Aegis, Authy…), puis un premier code qui
+   prouve que le téléphone est déjà configuré. Les codes de secours sont
+   affichés une seule fois : ils remplacent le téléphone perdu. */
+function totpSetupModal() {
+  const d = modal(`<h2>${T('totpTitle')}</h2>
+    <p class="hint">${T('totpSetupPassword')}</p>
+    <label>${T('currentPassword')}</label><input id="tCur" type="password" autocomplete="current-password">
+    <button class="btn" id="tStart">${T('totpEnable')}</button>
+    <div id="tSetup"></div><p class="err" id="tErr"></p>`);
+  const err = d.querySelector('#tErr');
+  const box = d.querySelector('#tSetup');
+  d.querySelector('#tStart').onclick = async () => {
+    err.textContent = '';
+    const r = await api('/api/totp/start', 'POST', { current: d.querySelector('#tCur').value });
+    if (!r.ok) {
+      err.textContent = r.data && r.data.error === 'current' ? T('badCurrent')
+        : r.data && r.data.error === 'slow' ? T('tooManyTries') : T('gateOffline');
+      return;
+    }
+    box.innerHTML = `<p class="hint">${T('totpSetupHint')}</p>
+      <p class="tag ok" style="word-break:break-all;letter-spacing:.12em;font-size:16px">${esc(r.data.secret)}</p>
+      <a class="btn out" href="${esc(r.data.otpauth)}">${T('totpOpenApp')}</a>
+      <p class="hint">${T('totpSecretHint')}</p>
+      <label>${T('totpCode')}</label><input id="tCode" inputmode="numeric" maxlength="6" autocomplete="one-time-code" placeholder="123456" spellcheck="false">
+      <button class="btn" id="tGo">${T('totpConfirm')}</button>`;
+    box.querySelector('#tGo').onclick = async () => {
+      err.textContent = '';
+      const code = box.querySelector('#tCode').value.replace(/\D/g, '');
+      if (code.length !== 6) { err.textContent = T('totpBad'); return; }
+      const res = await api('/api/totp/enable', 'POST', { code });
+      if (!res.ok) {
+        err.textContent = res.data && res.data.error === 'slow' ? T('tooManyTries') : T('totpBad');
+        return;
+      }
+      me.totp = true;
+      rememberMe(me);
+      const codes = (res.data && res.data.codes) || [];
+      box.innerHTML = `<p class="hint ok">${T('totpDone')}</p>
+        <p class="hint">${T('totpCodesHint')}</p>
+        <p class="tag ok" style="font-size:17px;letter-spacing:.08em;line-height:1.9;word-break:break-all">${codes.map((c) => esc(c)).join('<br>')}</p>
+        <button class="btn" id="tDone">${T('totpSaved')}</button>`;
+      box.querySelector('#tDone').onclick = () => { d.remove(); settingsModal(); };
+    };
+  };
+}
+function totpDisableModal() {
+  const d = modal(`<h2>${T('totpTitle')}</h2>
+    <p class="hint">${T('totpDisableHint')}</p>
+    <label>${T('currentPassword')}</label><input id="tCur" type="password" autocomplete="current-password">
+    <label>${T('totpCode')}</label><input id="tCode" inputmode="numeric" maxlength="9" autocomplete="one-time-code" placeholder="123456" spellcheck="false">
+    <button class="btn" id="tOff">${T('totpDisable')}</button>
+    <button class="btn out" id="tNo">${T('cancel')}</button>
+    <p class="err" id="tErr"></p>`);
+  const err = d.querySelector('#tErr');
+  d.querySelector('#tNo').onclick = () => d.remove();
+  d.querySelector('#tOff').onclick = async () => {
+    err.textContent = '';
+    const r = await api('/api/totp/disable', 'POST', { current: d.querySelector('#tCur').value, code: d.querySelector('#tCode').value.trim() });
+    if (!r.ok) {
+      err.textContent = r.data && r.data.error === 'current' ? T('badCurrent')
+        : r.data && r.data.error === 'code' ? T('totpBad')
+          : r.data && r.data.error === 'slow' ? T('tooManyTries') : T('gateOffline');
+      return;
+    }
+    me.totp = false;
+    rememberMe(me);
+    alert(T('totpDisableDone'));
+    d.remove();
+    settingsModal();
+  };
 }
 function resetModal(token) {
   const d = modal(`<h2>${T('resetTitle')}</h2>
@@ -4505,6 +4596,7 @@ function showAuthGate() {
          <button class="btn" id="gGo">${T('createAccount')}</button><p class="err" id="gErr"></p>`
       : `<label>${T('loginId')}</label><input id="gLoginId" type="text" autocomplete="username" placeholder="awa@exemple.com / +225 07 00 00 00 00">
          <label>${T('password')}</label><input id="gPass" type="password" autocomplete="current-password">
+         <label id="gTotpLabel" style="display:none">${T('totpCode')}</label><input id="gTotp" inputmode="numeric" maxlength="9" autocomplete="one-time-code" spellcheck="false" placeholder="123456" style="display:none">
          <button class="btn" id="gGo">${T('signIn')}</button>
          <button class="btn out" id="gForgot">${T('forgot')}</button>
          <p class="hint">${T('loginHint')}</p><p class="err" id="gErr"></p>`;
@@ -4562,7 +4654,15 @@ function showAuthGate() {
         const identifier = form.querySelector('#gLoginId').value.trim();
         if (!identifier || !pass) { err.textContent = T('badCredentials'); return; }
         go.disabled = true;
-        const e = await login(identifier, pass);
+        const e = await login(identifier, pass, form.querySelector('#gTotp').value.trim());
+        if (e === 'totp') {
+          go.disabled = false;
+          form.querySelector('#gTotpLabel').style.display = '';
+          form.querySelector('#gTotp').style.display = '';
+          err.textContent = T('totpNeed');
+          form.querySelector('#gTotp').focus();
+          return;
+        }
         if (e) {
           go.disabled = false;
           /* Trois causes très différentes ne doivent pas donner le même message :

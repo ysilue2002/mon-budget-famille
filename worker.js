@@ -130,6 +130,12 @@ function ensureSchema(env) {
        chacun après la première vente du filleul, jamais à l'inscription. */
     try { await env.DB.prepare('ALTER TABLE users ADD COLUMN ref_by TEXT').run(); } catch {}
     try { await env.DB.prepare('ALTER TABLE users ADD COLUMN referral_rewarded INTEGER NOT NULL DEFAULT 0').run(); } catch {}
+    /* Double authentification du commerçant : le secret n'est écrit qu'après
+       validation d'un premier code ; totp_last retient le dernier pas de
+       temps utilisé pour qu'un code ne serve pas deux fois. */
+    try { await env.DB.prepare('ALTER TABLE users ADD COLUMN totp_secret TEXT').run(); } catch {}
+    try { await env.DB.prepare('ALTER TABLE users ADD COLUMN totp_on INTEGER NOT NULL DEFAULT 0').run(); } catch {}
+    try { await env.DB.prepare('ALTER TABLE users ADD COLUMN totp_last INTEGER NOT NULL DEFAULT 0').run(); } catch {}
     /* Codes d'activation : date de validité et date d'utilisation, pour
        n'accepter un code qu'un temps et savoir qui s'en est servi. */
     try { await env.DB.prepare('ALTER TABLE premium_codes ADD COLUMN expires INTEGER').run(); } catch {}
@@ -158,7 +164,7 @@ async function currentUser(request, env) {
   const hash = await sha256(token);
   /* Le vendeur hérite du Premium de la boutique, pas du sien. */
   const row = await env.DB.prepare(
-    `SELECT s.user_id AS id, u.email, u.phone, u.phone_verified, u.name, u.owner_id, u.role, u.perms, s.expires,
+    `SELECT s.user_id AS id, u.email, u.phone, u.phone_verified, u.name, u.owner_id, u.role, u.perms, u.totp_on, s.expires,
        CASE WHEN u.owner_id IS NULL THEN COALESCE(u.premium_until, 0)
             ELSE COALESCE((SELECT o.premium_until FROM users o WHERE o.id = u.owner_id), 0) END AS premium_until
      FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token = ?`,
@@ -168,7 +174,7 @@ async function currentUser(request, env) {
     await env.DB.prepare('DELETE FROM sessions WHERE token = ?').bind(hash).run();
     return null;
   }
-  return { id: row.id, email: row.email, phone: row.phone, phoneVerified: !!Number(row.phone_verified), name: row.name || null, ownerId: row.owner_id || null, role: row.role || 'owner', perms: parsePerms(row.perms), premiumUntil: Number(row.premium_until) || 0 };
+  return { id: row.id, email: row.email, phone: row.phone, phoneVerified: !!Number(row.phone_verified), name: row.name || null, ownerId: row.owner_id || null, role: row.role || 'owner', perms: parsePerms(row.perms), totp: !!Number(row.totp_on), premiumUntil: Number(row.premium_until) || 0 };
 }
 
 async function createSession(env, userId) {
@@ -326,6 +332,30 @@ function b32decode(text) {
   }
   return new Uint8Array(out);
 }
+/* Sens inverse : un secret aléatoire devient le texte que l'application
+   d'authentification accepte (vingt octets, trente-deux signes). */
+function b32encode(bytes) {
+  let bits = 0;
+  let value = 0;
+  let out = '';
+  for (const b of bytes) {
+    value = (value << 8) | b;
+    bits += 8;
+    while (bits >= 5) {
+      bits -= 5;
+      out += B32[(value >>> bits) & 31];
+    }
+    value &= (1 << bits) - 1;
+  }
+  if (bits > 0) out += B32[(value << (5 - bits)) & 31];
+  return out;
+}
+const newTotpSecret = () => b32encode(crypto.getRandomValues(new Uint8Array(20)));
+function totpUri(email, secret) {
+  const name = String(email || '').trim();
+  const label = 'Assistant Commercial' + (name ? ':' + name : '');
+  return `otpauth://totp/${encodeURIComponent(label)}?secret=${secret}&issuer=${encodeURIComponent('Assistant Commercial')}&algorithm=SHA1&digits=6&period=30`;
+}
 async function hotp(secret, counter) {
   const key = await crypto.subtle.importKey('raw', b32decode(secret), { name: 'HMAC', hash: 'SHA-1' }, false, ['sign']);
   const buf = new Uint8Array(8);
@@ -422,6 +452,39 @@ async function useBackupCode(env, email, code) {
   const hash = await backupHash(email, plain);
   /* Retrait sous condition sur l'ancienne valeur : deux essais simultanés du
      même code ne peuvent pas le dépenser deux fois. */
+  for (let i = 0; i < 2; i += 1) {
+    const row = await env.DB.prepare('SELECT value FROM app_config WHERE key = ?').bind(key).first().catch(() => null);
+    if (!row) return false;
+    let list;
+    try { list = JSON.parse(String(row.value || '[]')); } catch { return false; }
+    if (!Array.isArray(list) || !list.includes(hash)) return false;
+    const next = JSON.stringify(list.filter((h) => h !== hash));
+    const done = await env.DB.prepare('UPDATE app_config SET value = ? WHERE key = ? AND value = ?')
+      .bind(next, key, String(row.value)).run().catch(() => null);
+    if (done && done.meta && done.meta.changes) return true;
+  }
+  return false;
+}
+
+/* Codes de secours du commerçant : même principe que ceux de l'administration,
+   mais rangés par identifiant de compte — une boutique peut n'avoir ni e-mail
+   ni numéro. Sans eux, un téléphone perdu fermerait le compte pour de bon. */
+const userBackupKey = (id) => 'utotpb:' + String(id || '');
+const userBackupHash = (id, code) => sha256('ubackup:' + String(id || '') + ':' + normalizeBackupCode(code));
+async function issueUserBackupCodes(env, id) {
+  const list = [];
+  for (let i = 0; i < BACKUP_COUNT; i += 1) list.push(newBackupCode());
+  const hashes = [];
+  for (const c of list) hashes.push(await userBackupHash(id, c));
+  await env.DB.prepare('INSERT INTO app_config (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value')
+    .bind(userBackupKey(id), JSON.stringify(hashes)).run();
+  return list;
+}
+async function useUserBackupCode(env, id, code) {
+  const plain = normalizeBackupCode(code);
+  if (plain.length !== 8) return false;
+  const key = userBackupKey(id);
+  const hash = await userBackupHash(id, plain);
   for (let i = 0; i < 2; i += 1) {
     const row = await env.DB.prepare('SELECT value FROM app_config WHERE key = ?').bind(key).first().catch(() => null);
     if (!row) return false;
@@ -754,6 +817,7 @@ function publicUser(u) {
     phone: u.phone || null,
     name: u.name || null,
     phoneVerified: !!Number(u.phoneVerified !== undefined ? u.phoneVerified : u.phone_verified),
+    totp: !!Number(u.totp !== undefined ? u.totp : u.totp_on),
     ownerId: u.ownerId || u.owner_id || null,
     role: u.role || 'owner',
     perms: parsePerms(u.perms),
@@ -1252,6 +1316,26 @@ async function api(request, env, url, ctx) {
       await tooMany(env, ipKey, 100, 15 * 60000);
       await tooMany(env, userKey, 10, 15 * 60000);
       return json({ error: 'credentials' }, 401);
+    }
+    /* Double authentification : le mot de passe seul n'ouvre plus la session.
+       Le code à six chiffres est à usage unique ; un code de secours (huit
+       signes) remplace le téléphone perdu, une seule fois lui aussi. */
+    if (Number(user.totp_on)) {
+      const code = String(body.totp || body.code || '').trim();
+      if (!code) return json({ error: 'totp', need: true }, 401);
+      let counter = await totpMatch(user.totp_secret, code, Date.now());
+      let second = counter !== null && counter > Number(user.totp_last || 0);
+      if (!second) {
+        counter = null;
+        second = await useUserBackupCode(env, user.id, code);
+      }
+      if (!second) {
+        await tooMany(env, idKey, 10, 15 * 60000);
+        await tooMany(env, ipKey, 100, 15 * 60000);
+        await tooMany(env, userKey, 10, 15 * 60000);
+        return json({ error: 'totp', need: true }, 401);
+      }
+      if (counter !== null) await env.DB.prepare('UPDATE users SET totp_last = ? WHERE id = ?').bind(counter, user.id).run();
     }
     const cookie = await createSession(env, user.id);
     return json({ user: publicUser(user) }, 200, { 'set-cookie': cookie });
@@ -2130,6 +2214,67 @@ async function api(request, env, url, ctx) {
     await env.DB.batch([
       env.DB.prepare('UPDATE users SET pass = ?, salt = ? WHERE id = ?').bind(pass, salt, user.id),
       env.DB.prepare('DELETE FROM sessions WHERE user_id = ? AND token <> ?').bind(user.id, token ? await sha256(token) : ''),
+    ]);
+    return json({ ok: true });
+  }
+
+  /* ---------------- double authentification du commerçant ---------------- */
+  /* Trois étapes : préparer un secret (mot de passe redemandé), le confirmer
+     avec un premier code à six chiffres, puis le retirer. Chaque action est
+     plafonnée : un mot de passe volé ne doit pas pouvoir balayer les codes. */
+  if (path === '/api/totp/start' && request.method === 'POST') {
+    if (user.totp) return json({ error: 'on' }, 409);
+    if (await blocked(env, 'totp:' + user.id, 10)) return json({ error: 'slow' }, 429);
+    const body = await readBody(request);
+    await tooMany(env, 'totp:' + user.id, 10, 60 * 60000);
+    const row = await env.DB.prepare('SELECT pass, salt FROM users WHERE id = ?').bind(user.id).first();
+    if (!row || !same(await pbkdf2(String(body.current || ''), row.salt), row.pass)) {
+      return json({ error: 'current' }, 401);
+    }
+    const secret = newTotpSecret();
+    await env.DB.prepare('UPDATE users SET totp_secret = ?, totp_on = 0, totp_last = 0 WHERE id = ?')
+      .bind(secret, user.id).run();
+    return json({ secret, otpauth: totpUri(user.email || user.phone || '', secret) });
+  }
+
+  if (path === '/api/totp/enable' && request.method === 'POST') {
+    if (user.totp) return json({ error: 'on' }, 409);
+    if (await blocked(env, 'totp:' + user.id, 10)) return json({ error: 'slow' }, 429);
+    const body = await readBody(request);
+    const row = await env.DB.prepare('SELECT totp_secret, totp_last FROM users WHERE id = ?').bind(user.id).first();
+    if (!row || !row.totp_secret) return json({ error: 'start' }, 400);
+    const counter = await totpMatch(row.totp_secret, body.code, Date.now());
+    if (counter === null || counter <= Number(row.totp_last || 0)) {
+      await tooMany(env, 'totp:' + user.id, 10, 60 * 60000);
+      return json({ error: 'code' }, 400);
+    }
+    await env.DB.prepare('UPDATE users SET totp_on = 1, totp_last = ? WHERE id = ?').bind(counter, user.id).run();
+    /* Huit codes de secours, montrés une seule fois : le téléphone perdu ne
+       ferme pas la boutique pour de bon. */
+    const codes = await issueUserBackupCodes(env, user.id);
+    return json({ ok: true, codes });
+  }
+
+  if (path === '/api/totp/disable' && request.method === 'POST') {
+    if (await blocked(env, 'totp:' + user.id, 10)) return json({ error: 'slow' }, 429);
+    const body = await readBody(request);
+    await tooMany(env, 'totp:' + user.id, 10, 60 * 60000);
+    const row = await env.DB.prepare('SELECT pass, salt, totp_secret, totp_on, totp_last FROM users WHERE id = ?').bind(user.id).first();
+    if (!row || !same(await pbkdf2(String(body.current || ''), row.salt), row.pass)) {
+      return json({ error: 'current' }, 401);
+    }
+    /* Une session laissée ouverte ne suffit pas : il faut aussi le code du
+       téléphone, sinon un appareil emprunté retirerait la serrure. */
+    if (Number(row.totp_on)) {
+      let second = false;
+      const counter = await totpMatch(row.totp_secret, body.code, Date.now());
+      if (counter !== null && counter > Number(row.totp_last || 0)) second = true;
+      if (!second) second = await useUserBackupCode(env, user.id, body.code);
+      if (!second) return json({ error: 'code' }, 401);
+    }
+    await env.DB.batch([
+      env.DB.prepare('UPDATE users SET totp_secret = NULL, totp_on = 0, totp_last = 0 WHERE id = ?').bind(user.id),
+      env.DB.prepare('DELETE FROM app_config WHERE key = ?').bind(userBackupKey(user.id)),
     ]);
     return json({ ok: true });
   }
