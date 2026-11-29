@@ -58,7 +58,12 @@ let draft = null;
    juger de la place. Pour passer aux vraies annonces, coller l'identifiant
    d'éditeur (ca-pub-…) et les deux identifiants d'emplacement créés dans
    AdSense. Sans identifiant, aucune requête ne part vers Google. */
-const ADS = { client: '', top: '', bottom: '' };
+const ADS = { client: '', top: '', bottom: '', monetagTag: '' };
+/* Un encart Monetag (in-page push ou vignette) se charge par le tag fourni
+   dans l'administration : un <script src=https://…> recréé avec ses seuls
+   attributs src/data-*, async, defer et crossorigin. Pas de service worker
+   tiers : celui de l'application garde le hors-ligne. */
+const adsConfigured = () => Boolean(ADS.client || ADS.monetagTag);
 /* Numéro WhatsApp de l'équipe, réglé dans /admin : sans lui, ni demande
    d'activation ni bouton de support. Aucun numéro n'est écrit dans le code. */
 const SUPPORT = { wa: '', mail: '' };
@@ -98,7 +103,7 @@ function setConsent(v) {
 function showCookieBar() {
   const bar = document.getElementById('cookieBar');
   if (!bar) return;
-  const needed = Boolean(ADS.client) && !consentChoice();
+  const needed = adsConfigured() && !consentChoice();
   bar.hidden = !needed;
   if (!needed) return;
   bar.querySelector('#cookieText').textContent = T('cookieText');
@@ -413,10 +418,42 @@ function loadAdSense() {
   document.head.appendChild(s);
 }
 
+/* Monetag : le tag ne part qu'une fois, avec consentement, sans Premium et
+   quand la boutique a laissé la publicité activée. Une panne du fournisseur ne
+   doit jamais empêcher l'application de fonctionner. */
+function loadMonetag() {
+  if (!ADS.monetagTag || !db.settings.ads || !navigator.onLine || isPremium()) return;
+  if (consentChoice() !== 'yes') return;
+  if (document.getElementById('monetag-tag')) return;
+  try {
+    /* Le tag est parsé dans un gabarit : rien ne s'exécute. On ne recopie que
+       la source et des attributs de données, jamais un gestionnaire. */
+    const tpl = document.createElement('template');
+    tpl.innerHTML = ADS.monetagTag;
+    const tag = tpl.content.querySelector('script[src]');
+    if (!tag) return;
+    const url = String(tag.getAttribute('src') || '');
+    if (!/^https:\/\//i.test(url)) return;
+    const s = document.createElement('script');
+    s.id = 'monetag-tag';
+    s.async = true;
+    s.src = url;
+    for (const a of Array.from(tag.attributes)) {
+      const n = a.name.toLowerCase();
+      if (n === 'async' || n === 'defer' || n === 'crossorigin' || n.startsWith('data-')) s.setAttribute(n, a.value);
+    }
+    document.head.appendChild(s);
+  } catch {
+    /* Un bloqueur ou une politique stricte fait échouer le chargement : la
+       page doit vivre sans annonce. */
+  }
+}
+
 /* Un seul push remplit tous les emplacements affichés : pousser une fois par
    emplacement fait lever à AdSense « all ins already have ads ». On ne pousse
    donc que s'il reste un emplacement neuf (un rendu recrée les nœuds). */
 function fillAds() {
+  loadMonetag();
   if (!ADS.client || !db.settings.ads) return;
   const empty = [...document.querySelectorAll('#app ins.adsbygoogle')].some(
     (el) => !el.dataset.adStatus && !el.dataset.adsbygoogleStatus,
@@ -3380,7 +3417,7 @@ function settingsModal() {
     <label>${T('autoRemindWeekday')}</label><select id="setArWeekday">${[1, 2, 3, 4, 5, 6, 7].map((n) => `<option value="${n}" ${n === (Math.round(Number(db.settings.autoRemindWeekday)) || 1) ? 'selected' : ''}>${weekdayName(n)}</option>`).join('')}</select>
     <label>${T('autoRemindHour')}</label><select id="setArHour">${hoursList().map((h) => `<option value="${h}" ${h === autoHourOf(db.settings) ? 'selected' : ''}>${h}:00</option>`).join('')}</select>
     <p class="hint">${T('smsUnavailable')}</p>
-    ${ADS.client ? `<label style="display:flex;gap:10px;align-items:center;margin-top:12px"><input type="checkbox" id="setAds" ${db.settings.ads ? 'checked' : ''} style="width:auto"><span>${T('ads')}</span></label>` : ''}
+    ${adsConfigured() ? `<label style="display:flex;gap:10px;align-items:center;margin-top:12px"><input type="checkbox" id="setAds" ${db.settings.ads ? 'checked' : ''} style="width:auto"><span>${T('ads')}</span></label>` : ''}
     </details>
     <details><summary>${T('secPrivacy')}</summary>
     <p class="hint">${T('cookieCurrent')} : <b id="ckState">—</b></p>
@@ -3597,7 +3634,7 @@ function settingsModal() {
     db.settings.autoRemindWeekday = Math.min(7, Math.max(1, Math.round(+d.querySelector('#setArWeekday').value || 1)));
     db.settings.autoRemindHour = autoHourOf({ autoRemindHour: d.querySelector('#setArHour').value });
     db.settings.lang = l;
-    db.settings.ads = ADS.client ? d.querySelector('#setAds').checked : false;
+    db.settings.ads = adsConfigured() ? d.querySelector('#setAds').checked : false;
     db.settings.wave = d.querySelector('#setWave').value.trim();
     db.settings.om = d.querySelector('#setOm').value.trim();
     db.settings.companyForm = d.querySelector('#setForm').value;
@@ -3675,7 +3712,7 @@ function legalBody(kind) {
     <h3>Combien de temps</h3>
     <p>Tant que le compte existe. L'historique technique de synchronisation est conservé 90 jours puis purgé automatiquement. La suppression du compte efface les données du serveur ; elle est définitive.</p>
     <h3>Cookies et mesure d'audience</h3>
-    <p>Un seul cookie est nécessaire : le cookie de session, qui garde votre connexion ouverte. Il est protégé et n'est pas lisible par un script de la page. Aucune publicité n'est affichée et aucune mesure d'audience n'est utilisée actuellement. Si la publicité est activée plus tard, un bandeau de consentement sera proposé et cette politique sera mise à jour.</p>
+    <p>Un seul cookie est nécessaire : le cookie de session, qui garde votre connexion ouverte. Il est protégé et n'est pas lisible par un script de la page. La version gratuite peut afficher des annonces publicitaires (Google AdSense ou Monetag), uniquement après votre accord dans le bandeau de consentement et jamais pour un compte Premium. Aucune mesure d'audience propre n'est utilisée. Un bloqueur de publicité n'empêche pas l'application de fonctionner.</p>
     <h3>Vos droits</h3>
     <p>Vous pouvez accéder à vos données, les exporter depuis Réglages → Sauvegarde, les corriger dans l'application et demander la suppression du compte et des données. Pour toute demande : ${ph(contact)}.</p>
     <h3>Sécurité</h3>
@@ -4836,8 +4873,9 @@ async function loadAppConfig() {
   SUPPORT.mail = /^[^\s@]+@[^\s@]+\.[a-z]{2,}$/i.test(sm) ? sm : '';
   SMS_ON = !!r.data.sms;
   OFFICIAL = /^https:\/\/[^\s]+$/i.test(String(r.data.officialUrl || '')) ? String(r.data.officialUrl).trim() : '';
-  if (!r.data.ads || !r.data.adsClient) return;
-  ADS.client = String(r.data.adsClient);
+  ADS.monetagTag = /^<script\b/i.test(String(r.data.adsMonetagTag || '')) ? String(r.data.adsMonetagTag).trim() : '';
+  if (!r.data.ads || !adsConfigured()) return;
+  ADS.client = String(r.data.adsClient || '');
   ADS.top = String(r.data.adsTop || '');
   ADS.bottom = String(r.data.adsBottom || '');
   render();

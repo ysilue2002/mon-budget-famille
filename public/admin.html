@@ -332,7 +332,7 @@
       </div>
       <div class="card">
         <h3>Publicité</h3>
-        <p class="hint" style="margin-top:0">Sans identifiant AdSense valide, aucune annonce ne s'affiche, même si la case est cochée.</p>
+        <p class="hint" style="margin-top:0">Sans identifiant AdSense ou sans couple Monetag valide, aucune annonce ne s'affiche, même si la case est cochée. La publicité n'apparaît qu'après le consentement du commerçant et jamais pour un compte Premium.</p>
         <label class="check"><input type="checkbox" id="adsOn"> Afficher la publicité</label>
         <label for="adsClient">Identifiant éditeur AdSense</label>
         <input id="adsClient" type="text" inputmode="text" placeholder="ca-pub-0000000000000000" autocomplete="off">
@@ -346,6 +346,10 @@
             <input id="adsBottom" type="text" inputmode="numeric" placeholder="0987654321" autocomplete="off">
           </div>
         </div>
+        <h3 style="margin-top:18px">Monetag (encart dans la page)</h3>
+        <p class="hint" style="margin-top:0">Copiez le tag « In-Page Push » ou « Vignette » depuis le tableau de bord Monetag et collez-le ici en entier. Il doit commencer par &lt;script et pointer vers une adresse https, sans code en ligne. N'utilisez pas le format « service worker » (fichier sw.js) : l'application garde son propre service worker pour le hors-ligne.</p>
+        <label for="adsMonetagTag">Tag Monetag</label>
+        <textarea id="adsMonetagTag" rows="3" spellcheck="false" placeholder='<script src="https://…/tag.min.js" data-zone="…" data-pub="…"></script>'></textarea>
       </div>
       <div class="card">
         <button class="btn solid" id="adsSave" type="button">Enregistrer les réglages</button>
@@ -476,6 +480,7 @@
     document.getElementById('adsClient').value = cfg.adsClient || '';
     document.getElementById('adsTop').value = cfg.adsTop || '';
     document.getElementById('adsBottom').value = cfg.adsBottom || '';
+    document.getElementById('adsMonetagTag').value = cfg.adsMonetagTag || '';
     document.getElementById('supportWa').value = cfg.supportWa || '';
     document.getElementById('supportMail').value = cfg.supportMail || '';
     document.getElementById('officialUrl').value = cfg.officialUrl || '';
@@ -1143,6 +1148,7 @@
           adsClient: document.getElementById('adsClient').value.trim(),
           adsTop: document.getElementById('adsTop').value.trim(),
           adsBottom: document.getElementById('adsBottom').value.trim(),
+          adsMonetagTag: document.getElementById('adsMonetagTag').value.trim(),
           supportWa: document.getElementById('supportWa').value.trim(),
           supportMail: document.getElementById('supportMail').value.trim(),
           officialUrl: document.getElementById('officialUrl').value.trim(),
@@ -1157,6 +1163,7 @@
         msg.className = 'hint err';
         msg.textContent = j.error === 'url' ? 'Lien officiel invalide : commencez par https://'
           : j.error === 'client' ? 'Identifiant AdSense invalide (ca-pub-…).'
+          : j.error === 'monetag' ? 'Tag Monetag invalide : une seule balise <script> avec une source https, sans code en ligne.'
           : j.error === 'slot' ? 'Emplacement invalide : chiffres seulement.'
             : j.error === 'support' ? 'Numéro WhatsApp invalide (8 à 15 chiffres, indicatif compris).'
               : j.error === 'pay' ? 'Numéro Wave ou Orange Money invalide (8 à 15 chiffres).'

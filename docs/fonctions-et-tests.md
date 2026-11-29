@@ -166,12 +166,31 @@ Essai complet, avec de vrais clics et de vraies requêtes :
    avec une clé Resend et une adresse d'expédition vérifiée (voir plus bas).
 4. Les données sont stockées en un seul bloc JSON par compte, ce qui suffit pour
    une boutique mais pas pour des milliers d'écritures.
-5. La publicité reste éteinte sans compte AdSense.
+5. La publicité reste éteinte sans identifiant AdSense ou sans couple
+   Monetag (URL du tag + zone) réglé dans `/admin`.
 6. **La production Sites remplace l'ancien site Render** : nouvelle adresse et
    base de données séparée (les comptes créés en aperçu n'y sont pas).
 7. **Le compte est obligatoire** : la première ouverture demande une connexion
    internet pour créer le compte. Ensuite, l'application fonctionne hors ligne
    sur le téléphone et se resynchronise au retour du réseau.
+
+## Publicité
+
+Deux fournisseurs possibles, réglés dans `/admin` → Réglages → Publicité :
+
+- **Google AdSense** : identifiant éditeur `ca-pub-…` et deux emplacements.
+- **Monetag** : le tag « In-Page Push » ou « Vignette » copié du tableau de
+  bord, collé en entier. Il doit être une seule balise `<script>` à source
+  https, sans code en ligne ; seuls `src`, `async`, `defer`, `crossorigin` et
+  les attributs `data-*` sont recréés. Il est chargé une fois dans l'en-tête.
+
+Rien n'est demandé au fournisseur tant que la case « Afficher la publicité »
+n'est pas cochée, que le commerçant n'a pas accepté le bandeau de consentement
+et, pour Monetag, que l'appareil n'est pas un compte Premium ou hors ligne. Le
+service worker de l'application reste le sien : le format Monetag « service
+worker » (fichier `sw.js` à la racine) n'est pas utilisé, car il remplacerait
+le hors-ligne et donnerait à un script tiers le contrôle de toutes les
+requêtes du site.
 
 ## Mot de passe oublié
 

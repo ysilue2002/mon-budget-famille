@@ -1077,7 +1077,7 @@ async function adminFromToken(env, raw) {
 const adminSession = (request, env) => adminFromToken(env, cookieOf(request, ADMIN_COOKIE));
 /* Réglages communs à toute l'application : publicité, emplacements et numéro
    WhatsApp du support (activation Premium et aide). */
-const EMPTY_CONFIG = { ads: false, adsClient: '', adsTop: '', adsBottom: '', supportWa: '', supportMail: '', officialUrl: '', payWave: '', payOm: '', priceMonth: 0 };
+const EMPTY_CONFIG = { ads: false, adsClient: '', adsTop: '', adsBottom: '', adsMonetagTag: '', supportWa: '', supportMail: '', officialUrl: '', payWave: '', payOm: '', priceMonth: 0 };
 async function readConfig(env) {
   const rows = await env.DB.prepare('SELECT key, value FROM app_config').all();
   const map = {};
@@ -1087,6 +1087,10 @@ async function readConfig(env) {
     adsClient: map.adsClient || '',
     adsTop: map.adsTop || '',
     adsBottom: map.adsBottom || '',
+    /* Monetag : le tag exact copié du tableau de bord, une balise <script>
+       avec une source https. Chargé seulement après consentement, jamais pour
+       un compte Premium. */
+    adsMonetagTag: map.adsMonetagTag || '',
     supportWa: map.supportWa || '',
     /* Adresse de repli quand WhatsApp n'est pas renseigné : le commerçant
        garde un moyen d'écrire à l'équipe. */
@@ -1102,7 +1106,7 @@ async function readConfig(env) {
   };
 }
 async function saveConfig(env, cfg) {
-  const pairs = [['ads', cfg.ads ? '1' : '0'], ['adsClient', cfg.adsClient], ['adsTop', cfg.adsTop], ['adsBottom', cfg.adsBottom], ['supportWa', cfg.supportWa || ''], ['supportMail', cfg.supportMail || ''], ['officialUrl', cfg.officialUrl || ''], ['payWave', cfg.payWave || ''], ['payOm', cfg.payOm || ''], ['priceMonth', String(Math.max(0, Math.round(Number(cfg.priceMonth) || 0)))], ['paySeuil', String(Math.max(0, Math.round(Number(cfg.paySeuil) || 0)))]];
+  const pairs = [['ads', cfg.ads ? '1' : '0'], ['adsClient', cfg.adsClient], ['adsTop', cfg.adsTop], ['adsBottom', cfg.adsBottom], ['adsMonetagTag', cfg.adsMonetagTag || ''], ['supportWa', cfg.supportWa || ''], ['supportMail', cfg.supportMail || ''], ['officialUrl', cfg.officialUrl || ''], ['payWave', cfg.payWave || ''], ['payOm', cfg.payOm || ''], ['priceMonth', String(Math.max(0, Math.round(Number(cfg.priceMonth) || 0)))], ['paySeuil', String(Math.max(0, Math.round(Number(cfg.paySeuil) || 0)))]];
   await env.DB.batch(pairs.map(([k, v]) => env.DB.prepare(
     'INSERT INTO app_config (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value',
   ).bind(k, v)));
@@ -1848,6 +1852,15 @@ async function api(request, env, url, ctx) {
     const client = String(body.adsClient || '').trim();
     const top = String(body.adsTop || '').trim();
     const bottom = String(body.adsBottom || '').trim();
+    /* Monetag (encart dans la page) : le tag exact du tableau de bord, une
+       balise <script> à source https, sans code en ligne. Le service worker de
+       l'application reste le sien : le format push « sw.js » n'est pas accepté. */
+    const monetagTag = String(body.adsMonetagTag || '').trim();
+    if (monetagTag) {
+      if (monetagTag.length > 2000 || !/^<script\b[^>]*\bsrc\s*=\s*["']https:\/\/[^"']+["'][^>]*>\s*<\/script>$/i.test(monetagTag)) {
+        return json({ error: 'monetag' }, 400);
+      }
+    }
     /* Le numéro du support part tel quel vers wa.me : uniquement des chiffres,
        indicatif compris, sinon le bouton enverrait vers un lien cassé. */
     const supportWa = digitsOf(body.supportWa).slice(0, 15);
@@ -1870,7 +1883,8 @@ async function api(request, env, url, ctx) {
     /* Seuil du second accord : un montant en francs, jamais négatif. */
     const paySeuil = Math.max(0, Math.min(10000000, Math.round(Number(body.paySeuil) || 0)));
     const cfg = {
-      ads: !!body.ads && !!client, adsClient: client, adsTop: top, adsBottom: bottom, supportWa, supportMail, officialUrl,
+      ads: !!body.ads && (!!client || !!monetagTag), adsClient: client, adsTop: top, adsBottom: bottom,
+      adsMonetagTag: monetagTag, supportWa, supportMail, officialUrl,
       payWave: digitsOf(body.payWave).slice(0, 15), payOm: digitsOf(body.payOm).slice(0, 15), priceMonth, paySeuil,
     };
     await saveConfig(env, cfg);
