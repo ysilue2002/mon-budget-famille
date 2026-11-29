@@ -230,6 +230,8 @@ I18N.en = {
     secActStaffJoin: 'Joined the team', secActStaffLeave: 'Left the team', secActOther: 'Activity',
     secActSessionRevoke: 'Other devices signed out',
     devicesTitle: 'Connected devices',
+    devUnknown: 'Unknown device', devCurrent: 'this device', devConnected: 'Signed in',
+    devRevoke: 'Sign out', devRevokeConfirm: 'Sign this device out?', devEmpty: 'No connected device.',
     revokeOthers: 'Sign out my other devices',
     revokeHint: 'The phone used now stays signed in. Other devices will have to enter the password again, and the 2FA code if it is on.',
     revokeConfirm: 'Sign out every other device of this account?',

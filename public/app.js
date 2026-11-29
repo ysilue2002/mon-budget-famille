@@ -3173,6 +3173,43 @@ function downloadSecurityLog() {
     setTimeout(() => URL.revokeObjectURL(url), 6000);
   } catch { alert(T('exportFail')); }
 }
+/* Les appareils connectés : navigateur, date d'ouverture et adresse. Pour
+   reconnaître une session qu'on n'a pas ouverte, et la fermer seule. */
+function deviceLabel(ua) {
+  const s = String(ua || '');
+  const os = /iPhone|iPad/i.test(s) ? 'iPhone/iPad' : /Android/i.test(s) ? 'Android'
+    : /Windows/i.test(s) ? 'Windows' : /Macintosh/i.test(s) ? 'Mac'
+      : /Linux/i.test(s) ? 'Linux' : '';
+  const br = /Edg\//.test(s) ? 'Edge' : /Chrome\//.test(s) ? 'Chrome'
+    : /Firefox\//.test(s) ? 'Firefox' : /Safari\//.test(s) ? 'Safari' : '';
+  return [br, os].filter(Boolean).join(' · ') || T('devUnknown');
+}
+async function loadDevices(box, onRevoked) {
+  if (!box || !me) return;
+  const r = await api('/api/sessions');
+  if (!r.ok) {
+    box.innerHTML = `<p class="hint">${T('syncPending')}</p>`;
+    return;
+  }
+  const list = (r.data && r.data.sessions) || [];
+  if (!list.length) {
+    box.innerHTML = `<p class="hint">${T('devEmpty')}</p>`;
+    return;
+  }
+  const locale = lang() === 'ar' ? 'ar' : lang() === 'en' ? 'en-GB' : 'fr-FR';
+  box.innerHTML = list.map((s) => `<div class="row"><div><div class="t">${esc(deviceLabel(s.ua))}${s.current ? ` <span class="tag ok">${T('devCurrent')}</span>` : ''}</div><div class="s">${T('devConnected')} ${s.created ? new Date(s.created).toLocaleString(locale, { dateStyle: 'short', timeStyle: 'short' }) : '—'}${s.ip ? ' · ' + esc(s.ip) : ''}</div></div><div class="right">${s.current ? '' : `<button class="btn small out" data-dev="${esc(s.id)}">${T('devRevoke')}</button>`}</div></div>`).join('');
+  box.querySelectorAll('[data-dev]').forEach((b) => {
+    b.onclick = async () => {
+      if (!confirm(T('devRevokeConfirm'))) return;
+      b.disabled = true;
+      const res = await api('/api/sessions/revoke', 'POST', { id: b.dataset.dev });
+      if (!res.ok) { b.disabled = false; alert(T('syncPending')); return; }
+      await loadDevices(box);
+      if (onRevoked) onRevoked();
+    };
+  });
+}
+
 async function loadSecurity(box) {
   if (!box || !me) return;
   const r = await api('/api/security');
@@ -3440,6 +3477,7 @@ function settingsModal() {
       <p class="hint" id="pwMsg"></p>` : ''}
     ${me ? `<h3 style="margin-top:16px">${T('devicesTitle')}</h3>
       <p class="hint">${T('revokeHint')}</p>
+      <div id="devBox"><p class="hint">…</p></div>
       <button class="btn out" id="acRevoke">${T('revokeOthers')}</button>` : ''}
     ${me ? `<details><summary>${T('secLogTitle')}</summary><p class="hint">${T('secLogHint')}</p><div id="secLogBox"><p class="hint">…</p></div></details>` : ''}
     </details>`}
@@ -3553,8 +3591,10 @@ function settingsModal() {
     revokeBtn.disabled = false;
     if (!res.ok) { alert(res.status === 429 ? T('tooManyTries') : T('syncPending')); return; }
     alert((res.data && res.data.closed) ? T('revokeDone').replace('[n]', res.data.closed) : T('revokeNone'));
+    loadDevices(d.querySelector('#devBox'));
   };
   loadSecurity(d.querySelector('#secLogBox'));
+  loadDevices(d.querySelector('#devBox'), () => loadSecurity(d.querySelector('#secLogBox')));
   loadTeam(d.querySelector('#teamBox'));
   const ckState = d.querySelector('#ckState');
   if (ckState) {

@@ -232,6 +232,8 @@ I18N.ar = {
     secActStaffJoin: 'الانضمام إلى الفريق', secActStaffLeave: 'مغادرة الفريق', secActOther: 'نشاط',
     secActSessionRevoke: 'تسجيل الخروج من الأجهزة الأخرى',
     devicesTitle: 'الأجهزة المتصلة',
+    devUnknown: 'جهاز غير معروف', devCurrent: 'هذا الجهاز', devConnected: 'تسجيل الدخول',
+    devRevoke: 'تسجيل الخروج', devRevokeConfirm: 'تسجيل الخروج من هذا الجهاز؟', devEmpty: 'لا يوجد جهاز متصل.',
     revokeOthers: 'تسجيل الخروج من أجهزتي الأخرى',
     revokeHint: 'الهاتف المستعمل الآن يبقى متصلاً. الأجهزة الأخرى يجب أن تعيد إدخال كلمة المرور، ورمز التحقق بخطوتين إن كان مفعّلاً.',
     revokeConfirm: 'تسجيل الخروج من كل الأجهزة الأخرى لهذا الحساب؟',

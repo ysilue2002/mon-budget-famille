@@ -286,6 +286,15 @@ session copiée doit ressaisir le mot de passe, puis le code 2FA s'il est actif.
 L'opération est tracée dans le journal de sécurité (`session-revoke`) et
 limitée à dix demandes par heure.
 
+Juste au-dessus, « Appareils connectés » liste les sessions encore ouvertes :
+navigateur déduit de l'agent utilisateur (Chrome, Safari, Firefox, Edge ;
+Windows, Android, iPhone/iPad, Mac, Linux), date et heure d'ouverture, adresse
+réseau, et un repère « cet appareil » sur la session courante. Chaque autre
+ligne a son bouton « Déconnecter » (`POST /api/sessions/revoke` avec `id`) qui
+ferme cette session seule. Aucun jeton n'est renvoyé : l'identifiant affiché
+est un préfixe de dix signes de l'empreinte SHA-256 du jeton, et la session
+courante ne peut pas être fermée par ce bouton (il faut « Se déconnecter »).
+
 ## Sécurité
 
 Ce qui protège déjà l'application :
@@ -330,6 +339,9 @@ Corrigé lors du dernier contrôle :
 6. Les droits vendeur sont contrôlés sur toutes les collections, plus seulement
    les articles, et le compteur d'essais du code SMS est incrémenté avant
    comparaison (pas de contournement par requêtes simultanées).
+7. La CSP de `/admin` autorise nommément le beacon de mesure Cloudflare
+   (`static.cloudflareinsights.com`) : plus d'erreur de blocage dans la console
+   de l'administration, sans élargir la politique à d'autres tiers.
 
 Restes connus : la réinitialisation 2FA est un geste manuel de
 l'administration (pas d'auto-service après vérification) ; pas de liste de

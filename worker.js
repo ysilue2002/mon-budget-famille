@@ -141,6 +141,11 @@ function ensureSchema(env) {
     try { await env.DB.prepare('ALTER TABLE users ADD COLUMN totp_secret TEXT').run(); } catch {}
     try { await env.DB.prepare('ALTER TABLE users ADD COLUMN totp_on INTEGER NOT NULL DEFAULT 0').run(); } catch {}
     try { await env.DB.prepare('ALTER TABLE users ADD COLUMN totp_last INTEGER NOT NULL DEFAULT 0').run(); } catch {}
+    /* Repères des appareils connectés : date, adresse et navigateur. Les
+       sessions ouvertes avant cette colonne restent valables, sans date. */
+    try { await env.DB.prepare('ALTER TABLE sessions ADD COLUMN created INTEGER').run(); } catch {}
+    try { await env.DB.prepare('ALTER TABLE sessions ADD COLUMN ip TEXT').run(); } catch {}
+    try { await env.DB.prepare('ALTER TABLE sessions ADD COLUMN ua TEXT').run(); } catch {}
     /* Codes d'activation : date de validité et date d'utilisation, pour
        n'accepter un code qu'un temps et savoir qui s'en est servi. */
     try { await env.DB.prepare('ALTER TABLE premium_codes ADD COLUMN expires INTEGER').run(); } catch {}
@@ -182,10 +187,16 @@ async function currentUser(request, env) {
   return { id: row.id, email: row.email, phone: row.phone, phoneVerified: !!Number(row.phone_verified), name: row.name || null, ownerId: row.owner_id || null, role: row.role || 'owner', perms: parsePerms(row.perms), totp: !!Number(row.totp_on), premiumUntil: Number(row.premium_until) || 0 };
 }
 
-async function createSession(env, userId) {
+/* La session garde de quoi la reconnaître dans la liste des appareils : date
+   d'ouverture, adresse réseau et navigateur. Aucun de ces repères n'est un
+   secret ; le jeton, lui, n'est jamais relu ni affiché. */
+async function createSession(env, userId, request) {
   const token = hex(crypto.getRandomValues(new Uint8Array(32)));
   const expires = Date.now() + SESSION_DAYS * 86400000;
-  await env.DB.prepare('INSERT INTO sessions (token, user_id, expires) VALUES (?, ?, ?)').bind(await sha256(token), userId, expires).run();
+  const ip = (request && request.headers.get('cf-connecting-ip')) || 'local';
+  const ua = String((request && request.headers.get('user-agent')) || '').slice(0, 200);
+  await env.DB.prepare('INSERT INTO sessions (token, user_id, expires, created, ip, ua) VALUES (?, ?, ?, ?, ?, ?)')
+    .bind(await sha256(token), userId, expires, Date.now(), ip, ua).run();
   return `ac_session=${token}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${SESSION_DAYS * 86400}`;
 }
 
@@ -1287,7 +1298,7 @@ async function api(request, env, url, ctx) {
       try { verify = await issuePhoneCode(env, id, phone); } catch { verify = false; }
     }
     await secLog(env, id, 'signup', email ? 'e-mail' : 'téléphone');
-    const cookie = await createSession(env, id);
+    const cookie = await createSession(env, id, request);
     return json({ user: publicUser({ id, email: email || null, phone: phone || null, phoneVerified: 0, premiumUntil: 0 }), verify }, 200, { 'set-cookie': cookie });
   }
 
@@ -1368,7 +1379,7 @@ async function api(request, env, url, ctx) {
       if (counter !== null) await env.DB.prepare('UPDATE users SET totp_last = ? WHERE id = ?').bind(counter, user.id).run();
     }
     await secLog(env, user.id, 'login', ip && ip !== 'local' ? `${how} · ${ip}` : how);
-    const cookie = await createSession(env, user.id);
+    const cookie = await createSession(env, user.id, request);
     return json({ user: publicUser(user) }, 200, { 'set-cookie': cookie });
   }
 
@@ -2407,17 +2418,52 @@ async function api(request, env, url, ctx) {
     });
   }
 
-  /* Fermer les autres appareils : le téléphone prêté, l'ordinateur d'un
-     cybercafé ou une session copiée. L'appareil courant reste connecté ; les
-     autres doivent ressaisir le mot de passe (et le code 2FA s'il est actif). */
+  /* Les appareils connectés du compte : date d'ouverture, adresse et
+     navigateur. Le jeton n'est jamais renvoyé, seulement un court préfixe de
+     son empreinte pour désigner une ligne à fermer. */
+  if (path === '/api/sessions' && request.method === 'GET') {
+    if (!user) return json({ error: 'auth' }, 401);
+    const token = cookieOf(request, 'ac_session');
+    const keep = token ? await sha256(token) : '';
+    const rows = await env.DB.prepare(
+      'SELECT token, expires, created, ip, ua FROM sessions WHERE user_id = ? AND expires > ? ORDER BY COALESCE(created, 0) DESC LIMIT 50',
+    ).bind(user.id, Date.now()).all();
+    return json({
+      sessions: (rows.results || []).map((r) => ({
+        id: String(r.token).slice(0, 10),
+        current: same(String(r.token), keep),
+        created: Number(r.created) || 0,
+        expires: Number(r.expires) || 0,
+        ip: r.ip ? String(r.ip).slice(0, 45) : '',
+        ua: r.ua ? String(r.ua).slice(0, 200) : '',
+      })),
+    });
+  }
+
+  /* Fermer un appareil précis (body.id) ou tous les autres d'un coup : le
+     téléphone prêté, l'ordinateur d'un cybercafé ou une session copiée.
+     L'appareil courant reste connecté ; les autres doivent ressaisir le mot
+     de passe (et le code 2FA s'il est actif). */
   if (path === '/api/sessions/revoke' && request.method === 'POST') {
     if (!user) return json({ error: 'auth' }, 401);
     if (await blocked(env, 'revoke:' + user.id, 10)) return json({ error: 'slow' }, 429);
     await tooMany(env, 'revoke:' + user.id, 10, 60 * 60000);
+    const body = await readBody(request);
+    const id = String(body.id || '').trim();
     const token = cookieOf(request, 'ac_session');
     const keep = token ? await sha256(token) : '';
+    let closed = 0;
+    if (id) {
+      if (!/^[a-f0-9]{10}$/.test(id)) return json({ error: 'id' }, 400);
+      const r = await env.DB.prepare('DELETE FROM sessions WHERE user_id = ? AND substr(token, 1, 10) = ? AND token <> ?')
+        .bind(user.id, id, keep).run();
+      closed = (r.meta && r.meta.changes) || 0;
+      if (!closed) return json({ error: 'notfound' }, 404);
+      await secLog(env, user.id, 'session-revoke', 'un appareil fermé');
+      return json({ ok: true, closed });
+    }
     const r = await env.DB.prepare('DELETE FROM sessions WHERE user_id = ? AND token <> ?').bind(user.id, keep).run();
-    const closed = (r.meta && r.meta.changes) || 0;
+    closed = (r.meta && r.meta.changes) || 0;
     await secLog(env, user.id, 'session-revoke', closed ? `${closed} appareil(s)` : 'aucun autre appareil');
     return json({ ok: true, closed });
   }
