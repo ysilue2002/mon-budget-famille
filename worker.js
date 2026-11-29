@@ -2820,9 +2820,10 @@ export default {
     copy.headers.set('x-permitted-cross-domain-policies', 'none');
     /* La page d'administration ne se laisse ni encadrer par un autre site ni
        exécuter d'autre script que le sien : une page piégée ne peut pas faire
-       cliquer l'admin à sa place. */
+       cliquer l'admin à sa place. Seule exception nommée, le beacon de mesure
+       Cloudflare ajouté par l'hébergeur, pour éviter une erreur de console. */
     if (url.pathname === '/admin' || url.pathname === '/admin.html') {
-      copy.headers.set('content-security-policy', "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'");
+      copy.headers.set('content-security-policy', "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline' https://static.cloudflareinsights.com; img-src 'self' data:; connect-src 'self' https://cloudflareinsights.com; base-uri 'none'; form-action 'none'; frame-ancestors 'none'");
       copy.headers.set('x-frame-options', 'DENY');
       copy.headers.set('referrer-policy', 'no-referrer');
       copy.headers.set('cache-control', 'no-store');
