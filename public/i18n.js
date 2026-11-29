@@ -233,6 +233,7 @@ const I18N = { fr: {
     secActEmail: 'E-mail ajouté', secActReset: 'Compte récupéré par code', secActPhone: 'Numéro vérifié',
     secActStaffJoin: 'Arrivée dans l’équipe', secActStaffLeave: 'Sortie de l’équipe', secActOther: 'Activité',
     secActSessionRevoke: 'Autres appareils déconnectés',
+    devicesTitle: 'Appareils connectés',
     revokeOthers: 'Déconnecter mes autres appareils',
     revokeHint: 'Le téléphone utilisé maintenant reste connecté. Les autres appareils devront ressaisir le mot de passe, et le code 2FA s’il est activé.',
     revokeConfirm: 'Déconnecter tous les autres appareils de ce compte ?',
