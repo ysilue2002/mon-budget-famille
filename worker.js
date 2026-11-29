@@ -2393,6 +2393,21 @@ async function api(request, env, url, ctx) {
     });
   }
 
+  /* Fermer les autres appareils : le téléphone prêté, l'ordinateur d'un
+     cybercafé ou une session copiée. L'appareil courant reste connecté ; les
+     autres doivent ressaisir le mot de passe (et le code 2FA s'il est actif). */
+  if (path === '/api/sessions/revoke' && request.method === 'POST') {
+    if (!user) return json({ error: 'auth' }, 401);
+    if (await blocked(env, 'revoke:' + user.id, 10)) return json({ error: 'slow' }, 429);
+    await tooMany(env, 'revoke:' + user.id, 10, 60 * 60000);
+    const token = cookieOf(request, 'ac_session');
+    const keep = token ? await sha256(token) : '';
+    const r = await env.DB.prepare('DELETE FROM sessions WHERE user_id = ? AND token <> ?').bind(user.id, keep).run();
+    const closed = (r.meta && r.meta.changes) || 0;
+    await secLog(env, user.id, 'session-revoke', closed ? `${closed} appareil(s)` : 'aucun autre appareil');
+    return json({ ok: true, closed });
+  }
+
   /* ---------------- équipe ---------------- */
   if (path === '/api/staff' && request.method === 'GET') {
     const user = await currentUser(request, env);

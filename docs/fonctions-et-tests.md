@@ -257,7 +257,15 @@ secret : seulement le fait, un repère court (par exemple « mot de passe +
 
 Un vendeur ne voit que ses propres événements. Le patron voit les siens **et**
 ceux de son équipe, avec le nom du compte concerné. Le journal est borné à cent
-lignes par compte et oublié après quatre cents jours.
+lignes par compte et oublié après quatre cents jours. Le bouton « Exporter le
+journal (CSV) » télécharge les lignes affichées (date, heure, action, détail,
+compte) dans un fichier lisible par Excel.
+
+« Déconnecter mes autres appareils » (Réglages → Mon compte) ferme toutes les
+sessions du compte sauf celle du téléphone utilisé : un appareil prêté ou une
+session copiée doit ressaisir le mot de passe, puis le code 2FA s'il est actif.
+L'opération est tracée dans le journal de sécurité (`session-revoke`) et
+limitée à dix demandes par heure.
 
 ## Sécurité
 
@@ -308,7 +316,7 @@ Restes connus : la réinitialisation 2FA est un geste manuel de
 l'administration (pas d'auto-service après vérification) ; pas de liste de
 révocation d'IP ni de CAPTCHA ; l'e-mail et le SMS ne sont pas branchés en
 production, donc la récupération passe encore par l'assistance ; le journal de
-sécurité n'envoie pas encore d'alerte (il se consulte).
+sécurité n'envoie pas encore d'alerte (il se consulte et s'exporte).
 
 ## Prochaines étapes
 
@@ -320,8 +328,9 @@ sécurité n'envoie pas encore d'alerte (il se consulte).
 5. **Alerter** le patron (e-mail ou WhatsApp) quand une connexion vient d'un
    nouvel appareil, ou après trois codes 2FA refusés.
 6. Durcir encore les sessions : expiration plus courte pour les comptes
-   sensibles et bouton « déconnecter les autres appareils ».
-7. Journal de sécurité exportable en CSV pour les litiges avec un vendeur.
+   sensibles, et liste des appareils connectés (date, dernière activité).
+7. Journal de sécurité exportable en CSV pour les litiges avec un vendeur :
+   fait ; restent les alertes et un envoi périodique à l'administration.
 
 ## Dépôt GitHub
 

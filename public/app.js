@@ -3108,7 +3108,34 @@ const SEC_ACTIONS = {
   'totp-reset': 'secActTotpReset', password: 'secActPassword', email: 'secActEmail',
   reset: 'secActReset', 'phone-verified': 'secActPhone',
   'staff-join': 'secActStaffJoin', 'staff-leave': 'secActStaffLeave',
+  'session-revoke': 'secActSessionRevoke',
 };
+let secEntries = [];
+/* Export du journal affiché : même séparateur point-virgule et BOM que les
+   autres exports, pour qu'Excel ouvre les accents sans les déformer. */
+function securityCSV(entries) {
+  const head = [T('logDate'), T('logTime'), T('colAction'), T('colDetail'), T('account')];
+  const rows = entries.map((e) => {
+    const dt = new Date(Number(e.at) || Date.now());
+    return [
+      isoOf(dt),
+      dt.toLocaleTimeString(lang() === 'ar' ? 'ar' : lang() === 'en' ? 'en-GB' : 'fr-FR', { hour: '2-digit', minute: '2-digit' }),
+      T(SEC_ACTIONS[e.action] || 'secActOther'), e.detail || '', e.self ? T('account') : e.who || '',
+    ];
+  });
+  return '\ufeff' + [head, ...rows].map((r) => r.map((c) => `"${String(c).replace(/"/g, '""')}"`).join(';')).join('\r\n');
+}
+function downloadSecurityLog() {
+  if (!secEntries.length) return;
+  try {
+    const url = URL.createObjectURL(new Blob([securityCSV(secEntries)], { type: 'text/csv;charset=utf-8' }));
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `journal-securite-${todayISO()}.csv`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 6000);
+  } catch { alert(T('exportFail')); }
+}
 async function loadSecurity(box) {
   if (!box || !me) return;
   const r = await api('/api/security');
@@ -3117,11 +3144,14 @@ async function loadSecurity(box) {
     return;
   }
   const entries = (r.data && r.data.entries) || [];
+  secEntries = entries;
   if (!entries.length) {
     box.innerHTML = `<p class="hint">${T('secLogEmpty')}</p>`;
     return;
   }
-  box.innerHTML = entries.map((e) => `<div class="row"><div><div class="t">${T(SEC_ACTIONS[e.action] || 'secActOther')}</div><div class="s">${esc(e.detail || '')}${e.self ? '' : ' · ' + esc(e.who)}</div></div><div class="right"><div class="s">${clock(e.at)}<br>${new Date(e.at).toLocaleDateString(lang() === 'ar' ? 'ar' : lang() === 'en' ? 'en-GB' : 'fr-FR')}</div></div></div>`).join('');
+  box.innerHTML = `<button class="btn out" id="secCsv">${T('exportLog')}</button>`
+    + entries.map((e) => `<div class="row"><div><div class="t">${T(SEC_ACTIONS[e.action] || 'secActOther')}</div><div class="s">${esc(e.detail || '')}${e.self ? '' : ' · ' + esc(e.who)}</div></div><div class="right"><div class="s">${clock(e.at)}<br>${new Date(e.at).toLocaleDateString(lang() === 'ar' ? 'ar' : lang() === 'en' ? 'en-GB' : 'fr-FR')}</div></div></div>`).join('');
+  box.querySelector('#secCsv').onclick = downloadSecurityLog;
 }
 
 /* ---------------- équipe (comptes vendeurs) ---------------- */
@@ -3371,6 +3401,9 @@ function settingsModal() {
       <label>${T('confirmPassword')}</label><input id="pwNew2" type="password" autocomplete="new-password">
       <button class="btn out" id="pwOk">${T('savePassword')}</button>
       <p class="hint" id="pwMsg"></p>` : ''}
+    ${me ? `<h3 style="margin-top:16px">${T('revokeOthers')}</h3>
+      <p class="hint">${T('revokeHint')}</p>
+      <button class="btn out" id="acRevoke">${T('revokeOthers')}</button>` : ''}
     ${me ? `<details><summary>${T('secLogTitle')}</summary><p class="hint">${T('secLogHint')}</p><div id="secLogBox"><p class="hint">…</p></div></details>` : ''}
     </details>`}
     <details><summary>${T('legalInfo')}</summary>
@@ -3473,6 +3506,17 @@ function settingsModal() {
   if (totpOn) totpOn.onclick = () => { d.remove(); totpSetupModal(); };
   const totpOff = d.querySelector('#acTotpOff');
   if (totpOff) totpOff.onclick = () => { d.remove(); totpDisableModal(); };
+  /* Fermer les autres appareils : les sessions sont supprimées côté serveur,
+     l'appareil courant garde son cookie et reste connecté. */
+  const revokeBtn = d.querySelector('#acRevoke');
+  if (revokeBtn) revokeBtn.onclick = async () => {
+    if (!confirm(T('revokeConfirm'))) return;
+    revokeBtn.disabled = true;
+    const res = await api('/api/sessions/revoke', 'POST', {});
+    revokeBtn.disabled = false;
+    if (!res.ok) { alert(res.status === 429 ? T('tooManyTries') : T('syncPending')); return; }
+    alert((res.data && res.data.closed) ? T('revokeDone').replace('[n]', res.data.closed) : T('revokeNone'));
+  };
   loadSecurity(d.querySelector('#secLogBox'));
   loadTeam(d.querySelector('#teamBox'));
   const ckState = d.querySelector('#ckState');
