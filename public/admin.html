@@ -541,7 +541,7 @@
     box.innerHTML = list.slice(0, view.shown).map((s) => `<div class="shop">
       <div>
         <div class="t">${esc(s.shop || '(sans nom)')}</div>
-        <div class="s">${esc(s.email || s.phone || s.id)}${s.email && s.phone ? ' · ' + esc(s.phone) : ''} · ${esc(s.country || 'pays ?')} · ${num(s.sales)} vente${Number(s.sales) === 1 ? '' : 's'} · ${num(s.docs)} doc${Number(s.docs) === 1 ? '' : 's'}${s.phone ? (s.phoneVerified ? ' · <span class="badge on">numéro vérifié</span>' : ' · <span class="badge off">numéro non vérifié</span>') : ''}</div>
+        <div class="s">${esc(s.email || s.phone || s.id)}${s.email && s.phone ? ' · ' + esc(s.phone) : ''} · ${esc(s.country || 'pays ?')} · ${num(s.sales)} vente${Number(s.sales) === 1 ? '' : 's'} · ${num(s.docs)} doc${Number(s.docs) === 1 ? '' : 's'}${s.phone ? (s.phoneVerified ? ' · <span class="badge on">numéro vérifié</span>' : ' · <span class="badge off">numéro non vérifié</span>') : ''}${s.totp ? ' · <span class="badge on">2FA</span>' : ''}</div>
         <div class="s">Inscrite le ${day(s.created)} · ${Number(s.updated) > 1000000000000 ? 'vue le ' + day(s.updated) : 'jamais ouverte'}${s.src ? ' · ' + esc(s.src) : ''}</div>
       </div>
       <div><span class="badge ${premiumOn(s.premiumUntil) ? (daysLeft(s.premiumUntil) <= 7 ? 'warn' : 'on') : 'off'}">${premiumLabel(s.premiumUntil)}</span>${s.locked ? ' <span class="badge warn">Bloqué</span>' : ''}</div>
@@ -554,6 +554,7 @@
         </select>
         <button class="btn small" type="button" data-code="${esc(s.id)}" data-phone="${esc(String(s.phone || '').replace(/\D/g, ''))}">Code Premium</button>
         ${s.locked ? `<button class="btn small" type="button" data-unlock="${esc(s.id)}">Débloquer</button>` : ''}
+        ${s.totp ? `<button class="btn small" type="button" data-totp="${esc(s.id)}">Réinitialiser la 2FA</button>` : ''}
       </div>
     </div>`).join('');
     const more = document.getElementById('shopsMore');
@@ -675,6 +676,28 @@
       } catch {
         cb.disabled = false;
         toast('Code non créé. Réessayez.');
+      }
+      return;
+    }
+    /* Téléphone et codes de secours perdus : retirer la 2FA, après vérification
+       d'identité par un autre canal. L'opération est journalisée des deux côtés. */
+    const tb = e.target.closest('button[data-totp]');
+    if (tb) {
+      if (!confirm('Retirer la double authentification de cette boutique ? Faites-le seulement après avoir vérifié son identité (appel, WhatsApp).')) return;
+      tb.disabled = true;
+      try {
+        const r = await fetch('/api/admin/totp-reset', {
+          method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ id: tb.dataset.totp }),
+        });
+        if (r.status === 401) { showLogin('Votre session a expiré. Entrez le code à nouveau.'); return; }
+        if (!r.ok) throw new Error();
+        const d = await r.json();
+        toast(d.was ? 'Double authentification retirée.' : 'La 2FA était déjà inactive.');
+        await load(true);
+      } catch {
+        tb.disabled = false;
+        toast('Réinitialisation impossible. Réessayez.');
       }
       return;
     }
@@ -860,6 +883,7 @@
   const ACTION_LABEL = {
     login: 'Connexion', 'login-fail': 'Code refusé', premium: 'Premium', redeem: 'Code activé',
     'reset-code': 'Code de passe', codes: 'Codes créés', config: 'Réglages', unlock: 'Compte débloqué',
+    'totp-reset': '2FA réinitialisée',
     payment: 'Paiement validé', 'payment-reject': 'Paiement refusé', 'pay-request': 'Demande de paiement',
   };
   const when = (ms) => (ms ? new Date(Number(ms)).toLocaleString('fr-FR', { day: '2-digit', month: '2-digit', year: '2-digit', hour: '2-digit', minute: '2-digit' }) : '—');

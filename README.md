@@ -45,7 +45,11 @@ passe pour tester la clé.
 
 Les commerçants peuvent activer une **double authentification** (TOTP, code à
 6 chiffres) depuis Réglages → Mon compte, avec huit codes de secours affichés
-une seule fois. Le mot de passe seul n'ouvre alors plus de session.
+une seule fois. Le mot de passe seul n'ouvre alors plus de session. En cas de
+perte du téléphone et des codes, `/admin` → Boutiques permet de **réinitialiser
+la 2FA** après vérification d'identité. Un **journal de sécurité** par compte
+(connexions, échecs, changements sensibles) est consultable dans les réglages ;
+le patron y voit aussi son équipe.
 
 L'adresse du support se règle dans `/admin` (onglet Réglages) : numéro WhatsApp
 et, en repli, e-mail du support. Ni l'un ni l'autre n'est écrit dans le code.

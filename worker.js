@@ -89,6 +89,11 @@ function ensureSchema(env) {
        l'action et sa cible, jamais un mot de passe ni un code. */
     env.DB.prepare('CREATE TABLE IF NOT EXISTS admin_log (id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, actor TEXT NOT NULL, action TEXT NOT NULL, target TEXT, detail TEXT)'),
     env.DB.prepare('CREATE INDEX IF NOT EXISTS admin_log_at ON admin_log(at)'),
+    /* Journal de sécurité par compte : connexions, codes refusés, changements
+       sensibles. Le patron lit celui de son équipe ; un vendeur ne voit que le
+       sien. Borné aux cent derniers événements par compte. */
+    env.DB.prepare('CREATE TABLE IF NOT EXISTS security_log (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id TEXT NOT NULL, at INTEGER NOT NULL, action TEXT NOT NULL, detail TEXT)'),
+    env.DB.prepare('CREATE INDEX IF NOT EXISTS security_log_user ON security_log(user_id, id)'),
     /* Demandes de paiement : Wave ou Orange Money validés à la main, carte
        confirmée par Stripe. La référence est ce que le commerçant écrit dans
        son transfert. */
@@ -646,6 +651,21 @@ async function adminLog(env, actor, action, target, detail) {
     await env.DB.prepare('INSERT INTO admin_log (at, actor, action, target, detail) VALUES (?, ?, ?, ?, ?)')
       .bind(Date.now(), String(actor || '—'), String(action), target ? String(target).slice(0, 120) : null, detail ? String(detail).slice(0, 300) : null).run();
     await env.DB.prepare('DELETE FROM admin_log WHERE at < ?').bind(Date.now() - 400 * 86400000).run();
+  } catch { /* le journal ne fait jamais échouer une action */ }
+}
+
+/* Journal de sécurité d'un compte. Même règle : l'écriture ne doit jamais
+   empêcher l'action qu'elle raconte. Une ligne ne contient ni mot de passe ni
+   code, seulement le fait et un repère court. */
+async function secLog(env, userId, action, detail = '') {
+  try {
+    await env.DB.batch([
+      env.DB.prepare('INSERT INTO security_log (user_id, at, action, detail) VALUES (?, ?, ?, ?)')
+        .bind(String(userId), Date.now(), String(action), detail ? String(detail).slice(0, 120) : null),
+      env.DB.prepare('DELETE FROM security_log WHERE user_id = ? AND id NOT IN (SELECT id FROM security_log WHERE user_id = ? ORDER BY id DESC LIMIT 100)')
+        .bind(String(userId), String(userId)),
+      env.DB.prepare('DELETE FROM security_log WHERE at < ?').bind(Date.now() - 400 * 86400000),
+    ]);
   } catch { /* le journal ne fait jamais échouer une action */ }
 }
 
@@ -1262,6 +1282,7 @@ async function api(request, env, url, ctx) {
     if (phoneDigits && smsReady(env)) {
       try { verify = await issuePhoneCode(env, id, phone); } catch { verify = false; }
     }
+    await secLog(env, id, 'signup', email ? 'e-mail' : 'téléphone');
     const cookie = await createSession(env, id);
     return json({ user: publicUser({ id, email: email || null, phone: phone || null, phoneVerified: 0, premiumUntil: 0 }), verify }, 200, { 'set-cookie': cookie });
   }
@@ -1312,6 +1333,7 @@ async function api(request, env, url, ctx) {
     }
     const hash = await pbkdf2(password, user.salt);
     if (!same(hash, user.pass)) {
+      await secLog(env, user.id, 'login-fail', 'mot de passe');
       await tooMany(env, idKey, 10, 15 * 60000);
       await tooMany(env, ipKey, 100, 15 * 60000);
       await tooMany(env, userKey, 10, 15 * 60000);
@@ -1320,16 +1342,20 @@ async function api(request, env, url, ctx) {
     /* Double authentification : le mot de passe seul n'ouvre plus la session.
        Le code à six chiffres est à usage unique ; un code de secours (huit
        signes) remplace le téléphone perdu, une seule fois lui aussi. */
+    let how = 'mot de passe';
     if (Number(user.totp_on)) {
       const code = String(body.totp || body.code || '').trim();
       if (!code) return json({ error: 'totp', need: true }, 401);
       let counter = await totpMatch(user.totp_secret, code, Date.now());
       let second = counter !== null && counter > Number(user.totp_last || 0);
+      if (second) how = 'mot de passe + 2FA';
       if (!second) {
         counter = null;
         second = await useUserBackupCode(env, user.id, code);
+        if (second) how = 'mot de passe + code de secours';
       }
       if (!second) {
+        await secLog(env, user.id, 'totp-fail', 'connexion');
         await tooMany(env, idKey, 10, 15 * 60000);
         await tooMany(env, ipKey, 100, 15 * 60000);
         await tooMany(env, userKey, 10, 15 * 60000);
@@ -1337,6 +1363,7 @@ async function api(request, env, url, ctx) {
       }
       if (counter !== null) await env.DB.prepare('UPDATE users SET totp_last = ? WHERE id = ?').bind(counter, user.id).run();
     }
+    await secLog(env, user.id, 'login', ip && ip !== 'local' ? `${how} · ${ip}` : how);
     const cookie = await createSession(env, user.id);
     return json({ user: publicUser(user) }, 200, { 'set-cookie': cookie });
   }
@@ -1426,6 +1453,7 @@ async function api(request, env, url, ctx) {
       env.DB.prepare('UPDATE users SET pass = ?, salt = ? WHERE id = ?').bind(pass, salt, userId),
       env.DB.prepare('DELETE FROM sessions WHERE user_id = ?').bind(userId),
     ]);
+    await secLog(env, userId, 'reset', 'code de récupération');
     return json({ ok: true });
   }
 
@@ -1476,6 +1504,7 @@ async function api(request, env, url, ctx) {
       env.DB.prepare('UPDATE users SET phone_verified = 1 WHERE id = ?').bind(account.id),
       env.DB.prepare('DELETE FROM phone_codes WHERE user_id = ?').bind(account.id),
     ]);
+    await secLog(env, account.id, 'phone-verified', account.phone ? digitsOf(account.phone).slice(-4) : '');
     return json({ ok: true, user: Object.assign({}, account, { phoneVerified: true }) });
   }
 
@@ -1610,7 +1639,7 @@ async function api(request, env, url, ctx) {
     };
     const reminderRow = await env.DB.prepare("SELECT value FROM app_config WHERE key = 'premiumRemindedOn'").first().catch(() => null);
     const shops = await env.DB.prepare(
-      `SELECT u.id, u.email, u.phone, u.phone_verified, u.name, u.created, u.src, u.premium_until,
+      `SELECT u.id, u.email, u.phone, u.phone_verified, u.name, u.created, u.src, u.premium_until, u.totp_on,
         COALESCE(json_extract(s.json,'$.shop'), '') AS shop,
         COALESCE(json_extract(s.json,'$.settings.country'), '') AS country,
         s.updated, COALESCE(json_array_length(json_extract(s.json,'$.sales')), 0) AS sales,
@@ -1638,6 +1667,7 @@ async function api(request, env, url, ctx) {
         updated: Number(r.updated) || 0, sales: Number(r.sales) || 0, docs: Number(r.docs) || 0,
         premiumUntil: Number(r.premium_until) || 0, src: String(r.src || ''),
         phoneVerified: !!Number(r.phone_verified),
+        totp: !!Number(r.totp_on),
         locked: isLocked(r.email, r.phone),
       })),
       config: await readConfig(env),
@@ -1699,6 +1729,30 @@ async function api(request, env, url, ctx) {
       .bind(await sha256('reset:' + code), target.id, Date.now(), expires).run();
     await adminLog(env, admin.email, 'reset-code', target.id, 'code de passe créé');
     return json({ code, expires });
+  }
+
+  /* Téléphone perdu, codes de secours perdus : l'administration peut retirer
+     la double authentification après avoir vérifié l'identité de la boutique.
+     Le compte garde son mot de passe et ses sessions ; seule la serrure TOTP
+     tombe, et l'opération reste dans les deux journaux. */
+  if (path === '/api/admin/totp-reset' && request.method === 'POST') {
+    const list = adminList(env);
+    if (!list.length) return json({ error: 'notconfigured' }, 503);
+    if (!admin && !isAdmin(user, list)) return json({ error: 'forbidden' }, 403);
+    const actor = (admin && admin.email) || (user && user.email) || '—';
+    if (await blocked(env, 'adtotp:' + actor, 20)) return json({ error: 'slow' }, 429);
+    await tooMany(env, 'adtotp:' + actor, 20, 60 * 60000);
+    const body = await readBody(request);
+    const target = await env.DB.prepare('SELECT id, email, phone, totp_on FROM users WHERE id = ?').bind(String(body.id || '')).first();
+    if (!target) return json({ error: 'user' }, 404);
+    await env.DB.batch([
+      env.DB.prepare('UPDATE users SET totp_secret = NULL, totp_on = 0, totp_last = 0 WHERE id = ?').bind(target.id),
+      env.DB.prepare('DELETE FROM app_config WHERE key = ?').bind(userBackupKey(target.id)),
+    ]);
+    await adminLog(env, actor, 'totp-reset', target.email || target.phone || target.id,
+      Number(target.totp_on) ? 'double authentification retirée' : 'déjà inactive');
+    await secLog(env, target.id, 'totp-reset', 'par l’administration');
+    return json({ ok: true, was: !!Number(target.totp_on) });
   }
 
   /* Premium : le patron offre des mois à une boutique, ou les retire. */
@@ -2215,6 +2269,7 @@ async function api(request, env, url, ctx) {
       env.DB.prepare('UPDATE users SET pass = ?, salt = ? WHERE id = ?').bind(pass, salt, user.id),
       env.DB.prepare('DELETE FROM sessions WHERE user_id = ? AND token <> ?').bind(user.id, token ? await sha256(token) : ''),
     ]);
+    await secLog(env, user.id, 'password', 'autres sessions fermées');
     return json({ ok: true });
   }
 
@@ -2252,6 +2307,7 @@ async function api(request, env, url, ctx) {
     /* Huit codes de secours, montrés une seule fois : le téléphone perdu ne
        ferme pas la boutique pour de bon. */
     const codes = await issueUserBackupCodes(env, user.id);
+    await secLog(env, user.id, 'totp-on', '8 codes de secours');
     return json({ ok: true, codes });
   }
 
@@ -2276,6 +2332,7 @@ async function api(request, env, url, ctx) {
       env.DB.prepare('UPDATE users SET totp_secret = NULL, totp_on = 0, totp_last = 0 WHERE id = ?').bind(user.id),
       env.DB.prepare('DELETE FROM app_config WHERE key = ?').bind(userBackupKey(user.id)),
     ]);
+    await secLog(env, user.id, 'totp-off', 'par le commerçant');
     return json({ ok: true });
   }
 
@@ -2297,6 +2354,7 @@ async function api(request, env, url, ctx) {
     if (taken && taken.id !== user.id) return json({ error: 'exists' }, 409);
     await tooMany(env, 'email:' + user.id, 10, 60 * 60000);
     await env.DB.prepare('UPDATE users SET email = ? WHERE id = ?').bind(email, user.id).run();
+    await secLog(env, user.id, 'email', 'adresse ajoutée');
     return json({ ok: true, user: publicUser({ ...user, email }) });
   }
 
@@ -2309,6 +2367,30 @@ async function api(request, env, url, ctx) {
     if (name.length < 2) return json({ error: 'name' }, 400);
     await env.DB.prepare('UPDATE users SET name = ? WHERE id = ?').bind(name, user.id).run();
     return json({ ok: true, user: publicUser({ ...user, name }) });
+  }
+
+  /* Journal de sécurité : le sien, et pour un patron celui de son équipe. Une
+     ligne dit l'action, un court repère et quand ; jamais un secret. */
+  if (path === '/api/security' && request.method === 'GET') {
+    if (!user) return json({ error: 'auth' }, 401);
+    const ids = [user.id];
+    if (!user.ownerId) {
+      const team = await env.DB.prepare('SELECT id FROM users WHERE owner_id = ?').bind(user.id).all();
+      for (const r of team.results || []) ids.push(String(r.id));
+    }
+    const marks = ids.map(() => '?').join(',');
+    const rows = await env.DB.prepare(
+      `SELECT s.user_id, s.at, s.action, s.detail, u.email, u.phone, u.name
+       FROM security_log s JOIN users u ON u.id = s.user_id
+       WHERE s.user_id IN (${marks}) ORDER BY s.id DESC LIMIT 80`,
+    ).bind(...ids).all();
+    return json({
+      entries: (rows.results || []).map((r) => ({
+        at: Number(r.at) || 0, action: String(r.action || ''), detail: r.detail ? String(r.detail) : '',
+        self: String(r.user_id) === String(user.id),
+        who: r.name || r.email || r.phone || String(r.user_id),
+      })),
+    });
   }
 
   /* ---------------- équipe ---------------- */
@@ -2374,6 +2456,7 @@ async function api(request, env, url, ctx) {
     }
     await env.DB.prepare('UPDATE users SET owner_id = ?, role = ?, perms = NULL WHERE id = ?').bind(invite.owner_id, 'staff', user.id).run();
     await env.DB.prepare('UPDATE invites SET used_by = ? WHERE code = ?').bind(user.id, code).run();
+    await secLog(env, user.id, 'staff-join', 'rejoint une boutique');
     return json({ ok: true, ownerId: invite.owner_id });
   }
 
@@ -2381,6 +2464,7 @@ async function api(request, env, url, ctx) {
     const user = await currentUser(request, env);
     if (!user) return json({ error: 'auth' }, 401);
     await env.DB.prepare('UPDATE users SET owner_id = NULL, role = ?, perms = NULL WHERE id = ?').bind('owner', user.id).run();
+    await secLog(env, user.id, 'staff-leave', 'quitte la boutique');
     return json({ ok: true });
   }
 
@@ -2391,6 +2475,7 @@ async function api(request, env, url, ctx) {
     const body = await readBody(request);
     const id = String(body.id || '');
     await env.DB.prepare('UPDATE users SET owner_id = NULL, role = ?, perms = NULL WHERE id = ? AND owner_id = ?').bind('owner', id, user.id).run();
+    await secLog(env, id, 'staff-leave', 'retiré par le patron');
     return json({ ok: true });
   }
 

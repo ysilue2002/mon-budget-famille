@@ -239,9 +239,25 @@ propose l'assistance ; aucune donnée n'est modifiée. L'onglet Réglages de
 6. Les erreurs de code comptent dans les mêmes plafonds que la connexion
    (10 essais par identifiant, 100 par IP, 10 par compte, 15 minutes).
 
-Limite : un code de secours perdu avec le téléphone oblige encore à passer par
-l'assistance ; il n'y a pas de réinitialisation 2FA à distance dans
-l'administration.
+7. Téléphone **et** codes de secours perdus : l'administration peut retirer la
+   2FA depuis `/admin` → Boutiques → « Réinitialiser la 2FA », après avoir
+   vérifié l'identité de la boutique par un autre canal. L'opération est
+   tracée dans le journal d'administration et dans celui du compte ; la
+   boutique retrouve sa connexion avec le mot de passe seul.
+
+## Journal de sécurité
+
+Réglages → Mon compte → « Journal de sécurité » affiche les cent derniers
+événements du compte, du plus récent au plus ancien : créations, connexions,
+mots de passe ou codes 2FA refusés, activation/désactivation/réinitialisation
+de la 2FA, changement de mot de passe, ajout d'e-mail, récupération par code,
+numéro vérifié, arrivée ou sortie d'équipe. Une ligne ne contient jamais de
+secret : seulement le fait, un repère court (par exemple « mot de passe +
+2FA · adresse IP ») et l'heure.
+
+Un vendeur ne voit que ses propres événements. Le patron voit les siens **et**
+ceux de son équipe, avec le nom du compte concerné. Le journal est borné à cent
+lignes par compte et oublié après quatre cents jours.
 
 ## Sécurité
 
@@ -288,10 +304,11 @@ Corrigé lors du dernier contrôle :
    les articles, et le compteur d'essais du code SMS est incrémenté avant
    comparaison (pas de contournement par requêtes simultanées).
 
-Restes connus : pas de réinitialisation 2FA à distance depuis
-l'administration (téléphone **et** codes de secours perdus = assistance) ; pas
-de liste de révocation d'IP ni de CAPTCHA ; l'e-mail et le SMS ne sont pas
-branchés en production, donc la récupération passe encore par l'assistance.
+Restes connus : la réinitialisation 2FA est un geste manuel de
+l'administration (pas d'auto-service après vérification) ; pas de liste de
+révocation d'IP ni de CAPTCHA ; l'e-mail et le SMS ne sont pas branchés en
+production, donc la récupération passe encore par l'assistance ; le journal de
+sécurité n'envoie pas encore d'alerte (il se consulte).
 
 ## Prochaines étapes
 
@@ -300,11 +317,11 @@ branchés en production, donc la récupération passe encore par l'assistance.
 3. Envoyer les relances clients par SMS, pas seulement les codes.
 4. Suivre les **échecs d'envoi SMS** (fournisseur en panne, crédit épuisé) dans
    une petite ligne du journal, pour ne pas le découvrir par un client bloqué.
-5. Permettre à l'administration de **réinitialiser la 2FA** d'une boutique
-   après vérification d'identité, pour les cas où téléphone et codes de secours
-   sont perdus ensemble.
-6. Journal de sécurité par compte (connexions, échecs 2FA, changements de mot
-   de passe) consultable par le patron.
+5. **Alerter** le patron (e-mail ou WhatsApp) quand une connexion vient d'un
+   nouvel appareil, ou après trois codes 2FA refusés.
+6. Durcir encore les sessions : expiration plus courte pour les comptes
+   sensibles et bouton « déconnecter les autres appareils ».
+7. Journal de sécurité exportable en CSV pour les litiges avec un vendeur.
 
 ## Dépôt GitHub
 

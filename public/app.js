@@ -3099,6 +3099,31 @@ async function versionsModal() {
   });
 }
 
+/* ---------------- journal de sécurité ---------------- */
+/* Ce qui touche au compte : connexions, codes refusés, changements sensibles.
+   Un vendeur ne voit que le sien ; le patron voit aussi celui de son équipe. */
+const SEC_ACTIONS = {
+  signup: 'secActSignup', login: 'secActLogin', 'login-fail': 'secActLoginFail',
+  'totp-fail': 'secActTotpFail', 'totp-on': 'secActTotpOn', 'totp-off': 'secActTotpOff',
+  'totp-reset': 'secActTotpReset', password: 'secActPassword', email: 'secActEmail',
+  reset: 'secActReset', 'phone-verified': 'secActPhone',
+  'staff-join': 'secActStaffJoin', 'staff-leave': 'secActStaffLeave',
+};
+async function loadSecurity(box) {
+  if (!box || !me) return;
+  const r = await api('/api/security');
+  if (!r.ok) {
+    box.innerHTML = `<p class="hint">${T('syncPending')}</p>`;
+    return;
+  }
+  const entries = (r.data && r.data.entries) || [];
+  if (!entries.length) {
+    box.innerHTML = `<p class="hint">${T('secLogEmpty')}</p>`;
+    return;
+  }
+  box.innerHTML = entries.map((e) => `<div class="row"><div><div class="t">${T(SEC_ACTIONS[e.action] || 'secActOther')}</div><div class="s">${esc(e.detail || '')}${e.self ? '' : ' · ' + esc(e.who)}</div></div><div class="right"><div class="s">${clock(e.at)}<br>${new Date(e.at).toLocaleDateString(lang() === 'ar' ? 'ar' : lang() === 'en' ? 'en-GB' : 'fr-FR')}</div></div></div>`).join('');
+}
+
 /* ---------------- équipe (comptes vendeurs) ---------------- */
 /* Le patron crée un code à 6 caractères ; le vendeur crée son propre compte,
    saisit le code, et travaille ensuite sur les données de la boutique. */
@@ -3346,6 +3371,7 @@ function settingsModal() {
       <label>${T('confirmPassword')}</label><input id="pwNew2" type="password" autocomplete="new-password">
       <button class="btn out" id="pwOk">${T('savePassword')}</button>
       <p class="hint" id="pwMsg"></p>` : ''}
+    ${me ? `<details><summary>${T('secLogTitle')}</summary><p class="hint">${T('secLogHint')}</p><div id="secLogBox"><p class="hint">…</p></div></details>` : ''}
     </details>`}
     <details><summary>${T('legalInfo')}</summary>
     <p class="hint">${T('legalInfoHint')}</p>
@@ -3447,6 +3473,7 @@ function settingsModal() {
   if (totpOn) totpOn.onclick = () => { d.remove(); totpSetupModal(); };
   const totpOff = d.querySelector('#acTotpOff');
   if (totpOff) totpOff.onclick = () => { d.remove(); totpDisableModal(); };
+  loadSecurity(d.querySelector('#secLogBox'));
   loadTeam(d.querySelector('#teamBox'));
   const ckState = d.querySelector('#ckState');
   if (ckState) {
