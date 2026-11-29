@@ -3476,9 +3476,9 @@ function settingsModal() {
       <button class="btn out" id="pwOk">${T('savePassword')}</button>
       <p class="hint" id="pwMsg"></p>` : ''}
     ${me ? `<h3 style="margin-top:16px">${T('devicesTitle')}</h3>
-      <p class="hint">${T('revokeHint')}</p>
       <div id="devBox"><p class="hint">…</p></div>
-      <button class="btn out" id="acRevoke">${T('revokeOthers')}</button>` : ''}
+      <button class="btn out" id="acRevoke">${T('revokeOthers')}</button>
+      <p class="hint">${T('revokeHint')}</p>` : ''}
     ${me ? `<details><summary>${T('secLogTitle')}</summary><p class="hint">${T('secLogHint')}</p><div id="secLogBox"><p class="hint">…</p></div></details>` : ''}
     </details>`}
     <details><summary>${T('legalInfo')}</summary>
@@ -4305,11 +4305,24 @@ async function signup(mode, identifier, password) {
   await pushNow();
   return null;
 }
+/* Message de connexion : un compte verrouillé dit combien de minutes
+   attendre, et une panne réseau ne se confond pas avec un mauvais mot de
+   passe. */
+function loginErrorText(e) {
+  const code = String(e || '');
+  if (code.startsWith('locked:')) return T('lockedTries').replace('[n]', code.slice(7));
+  return code === 'server' ? T('gateOffline') : code === 'slow' ? T('tooManyTries') : T('badCredentials');
+}
 async function login(identifier, password, code) {
   const body = { login: identifier, password };
   if (code) body.totp = code;
   const r = await api('/api/login', 'POST', body);
-  if (!r.ok) return (r.data && r.data.error) || 'server';
+  if (!r.ok) {
+    /* Le serveur dit combien de minutes attendre quand l'identifiant est
+       verrouillé : le message le reprend au lieu d'un « trop d'essais » flou. */
+    if (r.data && r.data.error === 'locked') return 'locked:' + (Number(r.data.minutes) || 1);
+    return (r.data && r.data.error) || 'server';
+  }
   me = r.data.user;
   await pullNow(true);
   render();
@@ -4423,7 +4436,7 @@ function wireAccount(d) {
       d.querySelector('#acTotp').focus();
       return;
     }
-    if (e) { err.textContent = T('badCredentials'); return; }
+    if (e) { err.textContent = loginErrorText(e); return; }
     d.remove(); render();
   };
   const forgot = d.querySelector('#acForgot');
@@ -4816,7 +4829,7 @@ function showAuthGate() {
           /* Trois causes très différentes ne doivent pas donner le même message :
              un mot de passe faux, une panne de réseau, ou un blocage temporaire
              après trop d'essais (20 en 15 minutes). */
-          err.textContent = e === 'server' ? T('gateOffline') : e === 'slow' ? T('tooManyTries') : T('badCredentials');
+          err.textContent = loginErrorText(e);
           return;
         }
       }

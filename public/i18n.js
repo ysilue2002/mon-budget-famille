@@ -265,6 +265,7 @@ const I18N = { fr: {
     gateNoAccountHint: 'Sans compte, les données restent sur ce téléphone. Vous pourrez en créer un plus tard dans les réglages.',
     gateOffline: 'Pas de connexion. Réessayez dans un instant.',
     tooManyTries: 'Trop d’essais. Attendez 15 minutes, puis réessayez.',
+    lockedTries: 'Compte bloqué après trop d’essais. Réessayez dans [n] minute(s), ou demandez à l’assistance de le débloquer.',
     loginHint: 'Entrez l’e-mail ou le numéro utilisé à la création du compte, et le mot de passe choisi à ce moment-là (8 signes au moins).',
     gateRequired: 'Un compte garde vos données.',
     loginId: 'E-mail ou numéro de téléphone',

@@ -262,6 +262,7 @@ I18N.en = {
     gateNoAccountHint: 'Without an account, data stays on this phone. You can create one later in the settings.',
     gateOffline: 'No connection. Try again in a moment.',
     tooManyTries: 'Too many attempts. Wait 15 minutes, then try again.',
+    lockedTries: 'Account locked after too many attempts. Try again in [n] minute(s), or ask support to unlock it.',
     loginHint: 'Enter the e-mail or phone number used when the account was created, and the password chosen then (at least 8 characters).',
     gateRequired: 'An account keeps your data.',
     loginId: 'E-mail or phone number',

@@ -307,6 +307,11 @@ Un compte garde **au plus cinq sessions** : une sixième connexion ferme la
 plus ancienne sans rien demander. La liste reste donc courte et lisible, et un
 jeton oublié sur un téléphone prêté ne survit pas indéfiniment.
 
+En plus de la date glissante, chaque session a un **plafond absolu de 90
+jours** à partir de son ouverture : même utilisée tous les jours, elle est
+fermée au bout de trois mois et le mot de passe doit être ressaisi. Un
+téléphone perdu cesse donc d'être une porte ouverte.
+
 ## Sécurité
 
 Ce qui protège déjà l'application :
@@ -315,8 +320,15 @@ Ce qui protège déjà l'application :
   comparaison à temps constant. Jamais stocké ni journalisé en clair.
 - **Sessions** : jeton aléatoire de 32 octets, stocké haché, cookie `HttpOnly`,
   `Secure`, `SameSite=Lax`, expiration 30 jours en base, repoussée à chaque
-  usage. Cinq sessions au plus par compte (la plus ancienne est fermée).
-  Changer le mot de passe ferme toutes les autres sessions.
+  usage, et plafond absolu de 90 jours après l'ouverture. Cinq sessions au plus
+  par compte (la plus ancienne est fermée). Changer le mot de passe ferme
+  toutes les autres sessions.
+- **Verrouillage de connexion** : par identifiant (e-mail ou numéro), dix
+  échecs ferment la porte quinze minutes, quinze échecs une heure, vingt
+  échecs un jour. Le compte est remis à zéro par une connexion réussie ou
+  après sept jours sans échec ; l'administration le débloque d'un clic
+  (Boutiques → Débloquer), et le message affiché dit combien de minutes
+  attendre.
 - **Données périmées** : sessions expirées, codes de réinitialisation et de
   vérification dépassés, invitations échues, copies de factures anciennes et
   compteurs de limitation sont effacés automatiquement, au plus une fois par
@@ -368,6 +380,14 @@ Corrigé lors du dernier contrôle :
     seule une session réellement inutilisée expire.
 11. Purge automatique des données périmées (sessions, codes, invitations,
     compteurs), au plus une fois par jour et sans cron à configurer.
+12. Plafond absolu des sessions : quatre-vingt-dix jours après l'ouverture,
+    même si la session est utilisée chaque jour.
+13. Verrouillage progressif d'un identifiant après des échecs de connexion
+    (15 minutes, 1 heure, 24 heures), avec déblocage depuis l'administration.
+14. Onglet « Santé » dans l'administration : sessions ouvertes, identifiants
+    bloqués, taille des tables, date du dernier entretien, état de l'e-mail.
+15. Essai d'envoi d'e-mail depuis les Réglages : confirme la clé Resend et
+    l'expéditeur sans attendre qu'un commerçant perde son mot de passe.
 
 Restes connus : la réinitialisation 2FA est un geste manuel de
 l'administration (pas d'auto-service après vérification) ; pas de liste de
@@ -377,7 +397,9 @@ sécurité n'envoie pas encore d'alerte (il se consulte et s'exporte).
 
 ## Prochaines étapes
 
-1. Activer l'envoi d'e-mails avec Resend pour le mot de passe oublié.
+1. Poser les secrets d'envoi : `RESEND_API_KEY` et `MAIL_FROM` (expéditeur
+   validé chez Resend) pour les codes et les rappels, `SENT_API_KEY` et
+   `SENT_PROJECT_ID` pour les SMS.
 2. Reprendre un nom de domaine propre.
 3. Envoyer les relances clients par SMS, pas seulement les codes.
 4. Suivre les **échecs d'envoi SMS** (fournisseur en panne, crédit épuisé) dans

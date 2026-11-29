@@ -1,5 +1,15 @@
 const enc = new TextEncoder();
 const SESSION_DAYS = 30;
+/* Plafond absolu : la date glisse à chaque usage, mais une session ne vit
+   jamais plus de quatre-vingt-dix jours après son ouverture. Un téléphone
+   perdu cesse donc d'être une porte ouverte, même utilisé chaque jour. */
+const SESSION_MAX_DAYS = 90;
+/* Verrouillage progressif d'un identifiant après des échecs de connexion. */
+const LOCK_STEPS = [
+  { fails: 10, ms: 15 * 60000 },
+  { fails: 15, ms: 3600000 },
+  { fails: 20, ms: 86400000 },
+];
 const MAX_BODY = 2_000_000;
 
 const json = (body, status = 200, headers = {}) =>
@@ -71,6 +81,9 @@ function ensureSchema(env) {
     env.DB.prepare('CREATE TABLE IF NOT EXISTS resets (token TEXT PRIMARY KEY, user_id TEXT NOT NULL, created INTEGER NOT NULL, expires INTEGER NOT NULL, used INTEGER NOT NULL DEFAULT 0)'),
     env.DB.prepare('CREATE TABLE IF NOT EXISTS mail_log (user_id TEXT PRIMARY KEY, day TEXT NOT NULL, count INTEGER NOT NULL DEFAULT 0)'),
     env.DB.prepare('CREATE TABLE IF NOT EXISTS throttle (key TEXT PRIMARY KEY, hits INTEGER NOT NULL, reset INTEGER NOT NULL)'),
+    /* Verrouillage de connexion : un compteur par identifiant (e-mail ou
+       numéro), avec la date de fin du blocage. */
+    env.DB.prepare('CREATE TABLE IF NOT EXISTS login_locks (who TEXT PRIMARY KEY, fails INTEGER NOT NULL, until INTEGER NOT NULL, last INTEGER NOT NULL)'),
     env.DB.prepare('CREATE TABLE IF NOT EXISTS state_history (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id TEXT NOT NULL, rev INTEGER NOT NULL, json TEXT NOT NULL, updated INTEGER NOT NULL, saved INTEGER NOT NULL)'),
     env.DB.prepare('CREATE INDEX IF NOT EXISTS state_history_user ON state_history(user_id, id)'),
     env.DB.prepare('CREATE TABLE IF NOT EXISTS public_docs (token TEXT PRIMARY KEY, user_id TEXT NOT NULL, number TEXT NOT NULL, json TEXT NOT NULL, updated INTEGER NOT NULL)'),
@@ -174,14 +187,15 @@ async function currentUser(request, env) {
   const hash = await sha256(token);
   /* Le vendeur hérite du Premium de la boutique, pas du sien. */
   const row = await env.DB.prepare(
-    `SELECT s.user_id AS id, u.email, u.phone, u.phone_verified, u.name, u.owner_id, u.role, u.perms, u.totp_on, s.expires,
+    `SELECT s.user_id AS id, u.email, u.phone, u.phone_verified, u.name, u.owner_id, u.role, u.perms, u.totp_on, s.expires, s.created,
        CASE WHEN u.owner_id IS NULL THEN COALESCE(u.premium_until, 0)
             ELSE COALESCE((SELECT o.premium_until FROM users o WHERE o.id = u.owner_id), 0) END AS premium_until
      FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token = ?`,
   ).bind(hash).first();
   if (!row) return null;
   const now = Date.now();
-  if (row.expires < now) {
+  const hardEnd = sessionHardEnd(row.created, row.expires);
+  if (row.expires < now || now >= hardEnd) {
     await env.DB.prepare('DELETE FROM sessions WHERE token = ?').bind(hash).run();
     return null;
   }
@@ -191,9 +205,17 @@ async function currentUser(request, env) {
      requête : tant que la date est proche du maximum, il n'y a rien à faire. */
   if (Number(row.expires) - now < SESSION_DAYS * 86400000 - 3600000) {
     await env.DB.prepare('UPDATE sessions SET expires = ? WHERE token = ?')
-      .bind(now + SESSION_DAYS * 86400000, hash).run();
+      .bind(Math.min(now + SESSION_DAYS * 86400000, hardEnd), hash).run();
   }
   return { id: row.id, email: row.email, phone: row.phone, phoneVerified: !!Number(row.phone_verified), name: row.name || null, ownerId: row.owner_id || null, role: row.role || 'owner', perms: parsePerms(row.perms), totp: !!Number(row.totp_on), premiumUntil: Number(row.premium_until) || 0 };
+}
+
+/* Fin absolue d'une session : quatre-vingt-dix jours après son ouverture.
+   Les sessions ouvertes avant l'ajout de la colonne `created` n'ont pas de
+   date : on la déduit de leur expiration pour ne pas les prolonger à vie. */
+function sessionHardEnd(created, expires) {
+  const opened = Number(created) || Math.max(0, (Number(expires) || 0) - SESSION_DAYS * 86400000);
+  return opened + SESSION_MAX_DAYS * 86400000;
 }
 
 /* La session garde de quoi la reconnaître dans la liste des appareils : date
@@ -767,6 +789,41 @@ async function tooMany(env, key, limit, windowMs) {
   if (row.hits >= limit) return true;
   await env.DB.prepare('UPDATE throttle SET hits = hits + 1 WHERE key = ?').bind(key).run();
   return false;
+}
+
+/* Verrouillage progressif : dix échecs ferment un identifiant quinze minutes,
+   quinze échecs une heure, vingt échecs un jour. Le compteur s'oublie après
+   sept jours sans échec et une connexion réussie le remet à zéro. Le verrou
+   vise l'identifiant, pas l'adresse réseau : un cybercafé ne bloque pas
+   toutes ses boutiques d'un coup. */
+function lockFor(fails) {
+  const step = [...LOCK_STEPS].reverse().find((s) => fails >= s.fails);
+  return step ? step.ms : 0;
+}
+const lockWho = (identifier) => {
+  const id = String(identifier || '').trim();
+  return id.includes('@') ? id.toLowerCase() : digitsOf(id);
+};
+async function lockState(env, who) {
+  if (!who) return 0;
+  const row = await env.DB.prepare('SELECT until FROM login_locks WHERE who = ?').bind(who).first().catch(() => null);
+  const until = row ? Number(row.until) || 0 : 0;
+  return until > Date.now() ? until : 0;
+}
+async function noteLoginFail(env, who) {
+  if (!who) return 0;
+  const now = Date.now();
+  const row = await env.DB.prepare('SELECT fails, last FROM login_locks WHERE who = ?').bind(who).first().catch(() => null);
+  const fresh = row && now - (Number(row.last) || 0) < 7 * 86400000;
+  const fails = (fresh ? Number(row.fails) || 0 : 0) + 1;
+  const until = now + lockFor(fails);
+  await env.DB.prepare('INSERT INTO login_locks (who, fails, until, last) VALUES (?, ?, ?, ?) ON CONFLICT(who) DO UPDATE SET fails = excluded.fails, until = excluded.until, last = excluded.last')
+    .bind(who, fails, until, now).run().catch(() => {});
+  return until;
+}
+async function clearLoginLock(env, who) {
+  if (!who) return;
+  await env.DB.prepare('DELETE FROM login_locks WHERE who = ?').bind(who).run().catch(() => {});
 }
 
 /* Entretien de la base : sessions expirées, codes périmés, compteurs de
@@ -1363,6 +1420,13 @@ async function api(request, env, url, ctx) {
        adresses ne doit pas essayer indéfiniment le même e-mail ou numéro.
        L'admin lève ce verrou d'un clic depuis la fiche de la boutique. */
     const userKey = 'login-user:' + who;
+    /* Verrou progressif : un identifiant qui échoue dix fois est fermé, même
+       si l'attaquant change d'adresse réseau. Le message dit combien de
+       minutes attendre, au lieu d'un « trop d'essais » sans repère. */
+    const lockedUntil = await lockState(env, who);
+    if (lockedUntil) {
+      return json({ error: 'locked', minutes: Math.max(1, Math.ceil((lockedUntil - Date.now()) / 60000)) }, 429);
+    }
     if (await blocked(env, idKey, 10) || await blocked(env, ipKey, 100) || await blocked(env, userKey, 10)) return json({ error: 'slow' }, 429);
     const password = String(body.password || '');
     let user = null;
@@ -1388,6 +1452,7 @@ async function api(request, env, url, ctx) {
       /* Même calcul que pour un compte réel : la durée de la réponse ne dit
          pas si l'identifiant existe. */
       await pbkdf2(password || 'x', DUMMY_SALT);
+      await noteLoginFail(env, who);
       await tooMany(env, idKey, 10, 15 * 60000);
       await tooMany(env, ipKey, 100, 15 * 60000);
       await tooMany(env, userKey, 10, 15 * 60000);
@@ -1396,6 +1461,7 @@ async function api(request, env, url, ctx) {
     const hash = await pbkdf2(password, user.salt);
     if (!same(hash, user.pass)) {
       await secLog(env, user.id, 'login-fail', 'mot de passe');
+      await noteLoginFail(env, who);
       await tooMany(env, idKey, 10, 15 * 60000);
       await tooMany(env, ipKey, 100, 15 * 60000);
       await tooMany(env, userKey, 10, 15 * 60000);
@@ -1418,6 +1484,7 @@ async function api(request, env, url, ctx) {
       }
       if (!second) {
         await secLog(env, user.id, 'totp-fail', 'connexion');
+        await noteLoginFail(env, who);
         await tooMany(env, idKey, 10, 15 * 60000);
         await tooMany(env, ipKey, 100, 15 * 60000);
         await tooMany(env, userKey, 10, 15 * 60000);
@@ -1425,6 +1492,7 @@ async function api(request, env, url, ctx) {
       }
       if (counter !== null) await env.DB.prepare('UPDATE users SET totp_last = ? WHERE id = ?').bind(counter, user.id).run();
     }
+    await clearLoginLock(env, who);
     await secLog(env, user.id, 'login', ip && ip !== 'local' ? `${how} · ${ip}` : how);
     const cookie = await createSession(env, user.id, request);
     return json({ user: publicUser(user) }, 200, { 'set-cookie': cookie });
@@ -1694,6 +1762,10 @@ async function api(request, env, url, ctx) {
        déblocage, sans fouiller la base. */
     const throttleRows = await env.DB.prepare('SELECT key FROM throttle WHERE reset > ? LIMIT 400').bind(now).all().catch(() => ({ results: [] }));
     const lockedKeys = (throttleRows.results || []).map((r) => String(r.key));
+    /* Verrous progressifs : un compte fermé pour de bon doit apparaître dans
+       l'onglet Boutiques, avec son bouton « Débloquer ». */
+    const lockRows = await env.DB.prepare('SELECT who FROM login_locks WHERE until > ? LIMIT 400').bind(now).all().catch(() => ({ results: [] }));
+    for (const r of lockRows.results || []) lockedKeys.push('lock:' + String(r.who || ''));
     const isLocked = (email, phone) => {
       const mail = String(email || '').trim().toLowerCase();
       const digits = digitsOf(phone || '');
@@ -1972,9 +2044,17 @@ async function api(request, env, url, ctx) {
     if (!patterns.length) return json({ error: 'user' }, 404);
     const res = await env.DB.prepare(`DELETE FROM throttle WHERE ${patterns.map(() => 'key LIKE ?').join(' OR ')}`).bind(...patterns).run();
     const freed = Number((res.meta && res.meta.changes) || 0);
+    /* Le verrou progressif porte sur l'identifiant exact : on efface aussi
+       cette ligne, sinon « Débloquer » laisserait le compte fermé. */
+    const lockKeys = [String(target.email || '').trim().toLowerCase(), digitsOf(target.phone || '')].filter(Boolean);
+    let locks = 0;
+    if (lockKeys.length) {
+      const lr = await env.DB.prepare(`DELETE FROM login_locks WHERE ${lockKeys.map(() => 'who = ?').join(' OR ')}`).bind(...lockKeys).run();
+      locks = Number((lr.meta && lr.meta.changes) || 0);
+    }
     const who = String(target.email || '').trim().toLowerCase() || digitsOf(target.phone || '');
-    await adminLog(env, admin.email, 'unlock', who, `${freed} compteur(s) effacé(s)`);
-    return json({ ok: true, freed });
+    await adminLog(env, admin.email, 'unlock', who, `${freed} compteur(s) effacé(s)${locks ? ' · ' + locks + ' verrou(s)' : ''}`);
+    return json({ ok: true, freed, locks });
   }
 
   /* Paiements : les demandes Wave / Orange Money en attente, et les dernières
@@ -2155,6 +2235,56 @@ async function api(request, env, url, ctx) {
     const lines = Number((b.meta && b.meta.changes) || 0);
     await adminLog(env, admin.email, 'purge', null, `${pays} paiement(s) · ${lines} ligne(s) de journal`);
     return json({ ok: true, payments: pays, log: lines });
+  }
+
+  /* État de santé de la base : ce que le tableau de bord ne montre pas —
+     sessions ouvertes, identifiants bloqués, dernière purge, place prise.
+     Lecture seule. Les identifiants bloqués s'affichent en clair pour que
+     l'administrateur sache qui débloquer ; c'est une page interne. */
+  if (path === '/api/admin/health' && request.method === 'GET') {
+    const now = Date.now();
+    const one = async (sql, ...args) => {
+      try {
+        const r = await env.DB.prepare(sql).bind(...args).first();
+        return Number(r && r.n) || 0;
+      } catch { return 0; }
+    };
+    const tables = ['users', 'sessions', 'state', 'state_history', 'security_log', 'admin_log', 'payments', 'throttle', 'login_locks', 'public_docs', 'installs'];
+    const counts = {};
+    for (const table of tables) counts[table] = await one(`SELECT COUNT(*) AS n FROM ${table}`);
+    const purgeRow = await env.DB.prepare("SELECT value FROM app_config WHERE key = 'purgeAt'").first().catch(() => null);
+    const lockRows = await env.DB.prepare('SELECT who, fails, until FROM login_locks WHERE until > ? ORDER BY until DESC LIMIT 10').bind(now).all().catch(() => ({ results: [] }));
+    return json({
+      counts: {
+        ...counts,
+        sessionsActive: await one('SELECT COUNT(*) AS n FROM sessions WHERE expires > ?', now),
+        stateBytes: await one('SELECT COALESCE(SUM(length(json)), 0) AS n FROM state'),
+        historyBytes: await one('SELECT COALESCE(SUM(length(json)), 0) AS n FROM state_history'),
+        oldestSession: await one('SELECT COALESCE(MIN(created), 0) AS n FROM sessions WHERE expires > ?', now),
+      },
+      locks: (lockRows.results || []).map((r) => ({ who: String(r.who || ''), fails: Number(r.fails) || 0, until: Number(r.until) || 0 })),
+      purgeAt: purgeRow ? Number(purgeRow.value) || 0 : 0,
+      mail: !!env.RESEND_API_KEY,
+      mailFrom: env.MAIL_FROM ? String(env.MAIL_FROM) : '',
+      sms: smsReady(env),
+      sessionMaxDays: SESSION_MAX_DAYS,
+    });
+  }
+
+  /* Essai d'e-mail : le seul moyen de vérifier RESEND_API_KEY et MAIL_FROM
+     sans attendre qu'un commerçant perde son mot de passe. */
+  if (path === '/api/admin/mail-test' && request.method === 'POST') {
+    if (!admin) return json({ error: 'forbidden' }, 403);
+    if (!env.RESEND_API_KEY) return json({ error: 'mail' }, 503);
+    if (await blocked(env, 'admm:' + admin.email, 5)) return json({ error: 'slow' }, 429);
+    await tooMany(env, 'admm:' + admin.email, 5, 60 * 60000);
+    const body = await readBody(request);
+    const to = String(body.to || '').trim().toLowerCase();
+    if (!validEmail(to)) return json({ error: 'email' }, 400);
+    const sent = await sendTextMail(env, to, 'Assistant Commercial : essai d’envoi',
+      "Ce message confirme que l'envoi d'e-mails est branché. Les codes de réinitialisation, les rappels Premium et les reçus de paiement partiront par ce canal.");
+    await adminLog(env, admin.email, 'config', 'e-mail', sent ? 'essai réussi' : 'essai échoué');
+    return json({ ok: sent }, sent ? 200 : 502);
   }
 
   /* D'où viennent les installations : agregat par canal, sans aucune donnée
@@ -2481,6 +2611,9 @@ async function api(request, env, url, ctx) {
         current: same(String(r.token), keep),
         created: Number(r.created) || 0,
         expires: Number(r.expires) || 0,
+        /* Date de fermeture absolue : la session ne se prolonge jamais
+           au-delà, même utilisée tous les jours. */
+        capAt: sessionHardEnd(r.created, r.expires),
         ip: r.ip ? String(r.ip).slice(0, 45) : '',
         ua: r.ua ? String(r.ua).slice(0, 200) : '',
       })),

@@ -10,9 +10,9 @@ import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const source = fs.readFileSync(path.join(root, 'worker.js'), 'utf8')
-  + '\nexport { maskState, restoreMasked, publicUser, parsePerms, publicDocHtml, cleanSrc, SIGNUP_LIMIT, SIGNUP_WINDOW_MS, signupGuard, newRefCode, refSrc, isAdmin, extendPremium, canAddStaff, isPremiumUntil, validSupportWa, adminToken, adminFromToken, newPremiumCode, codeExpired, newResetCode, normalizeResetCode, OFFICIAL_URL_RE, adminCodes, codeForAdmin, adminSigningKey, stripeEvent, unlockPatterns, totpAt, totpOk, totpMatch, adminTotps, csvOf, newBackupCode, normalizeBackupCode, issueBackupCodes, useBackupCode, backupCodesLeft, expireStalePayments, PENDING_DAYS, needsExpiryWarning, needsApprovalAlert, PAY_WARN_DAYS, APPROVAL_ALERT_HOURS, smsReady, sendResetSms, sendSms, newPhoneCode, normalizePhoneCode, sendVerifySms, permViolation, forgotReply, b32encode, newTotpSecret, totpUri };\n';
+  + '\nexport { maskState, restoreMasked, publicUser, parsePerms, publicDocHtml, cleanSrc, SIGNUP_LIMIT, SIGNUP_WINDOW_MS, signupGuard, newRefCode, refSrc, isAdmin, extendPremium, canAddStaff, isPremiumUntil, validSupportWa, adminToken, adminFromToken, newPremiumCode, codeExpired, newResetCode, normalizeResetCode, OFFICIAL_URL_RE, adminCodes, codeForAdmin, adminSigningKey, stripeEvent, unlockPatterns, sessionHardEnd, lockFor, SESSION_MAX_DAYS, SESSION_DAYS, totpAt, totpOk, totpMatch, adminTotps, csvOf, newBackupCode, normalizeBackupCode, issueBackupCodes, useBackupCode, backupCodesLeft, expireStalePayments, PENDING_DAYS, needsExpiryWarning, needsApprovalAlert, PAY_WARN_DAYS, APPROVAL_ALERT_HOURS, smsReady, sendResetSms, sendSms, newPhoneCode, normalizePhoneCode, sendVerifySms, permViolation, forgotReply, b32encode, newTotpSecret, totpUri };\n';
 const mod = await import('data:text/javascript;base64,' + Buffer.from(source, 'utf8').toString('base64'));
-const { maskState, restoreMasked, publicUser, parsePerms, publicDocHtml, cleanSrc, SIGNUP_LIMIT, SIGNUP_WINDOW_MS, signupGuard, newRefCode, refSrc, isAdmin, extendPremium, canAddStaff, isPremiumUntil, validSupportWa, adminToken, adminFromToken, newPremiumCode, codeExpired, newResetCode, normalizeResetCode, OFFICIAL_URL_RE, adminCodes, codeForAdmin, adminSigningKey, stripeEvent, unlockPatterns, totpAt, totpOk, totpMatch, adminTotps, csvOf, newBackupCode, normalizeBackupCode, issueBackupCodes, useBackupCode, backupCodesLeft, expireStalePayments, PENDING_DAYS, needsExpiryWarning, needsApprovalAlert, PAY_WARN_DAYS, APPROVAL_ALERT_HOURS, smsReady, sendResetSms, sendSms, newPhoneCode, normalizePhoneCode, sendVerifySms, permViolation, forgotReply, b32encode, newTotpSecret, totpUri } = mod;
+const { maskState, restoreMasked, publicUser, parsePerms, publicDocHtml, cleanSrc, SIGNUP_LIMIT, SIGNUP_WINDOW_MS, signupGuard, newRefCode, refSrc, isAdmin, extendPremium, canAddStaff, isPremiumUntil, validSupportWa, adminToken, adminFromToken, newPremiumCode, codeExpired, newResetCode, normalizeResetCode, OFFICIAL_URL_RE, adminCodes, codeForAdmin, adminSigningKey, stripeEvent, unlockPatterns, sessionHardEnd, lockFor, SESSION_MAX_DAYS, SESSION_DAYS, totpAt, totpOk, totpMatch, adminTotps, csvOf, newBackupCode, normalizeBackupCode, issueBackupCodes, useBackupCode, backupCodesLeft, expireStalePayments, PENDING_DAYS, needsExpiryWarning, needsApprovalAlert, PAY_WARN_DAYS, APPROVAL_ALERT_HOURS, smsReady, sendResetSms, sendSms, newPhoneCode, normalizePhoneCode, sendVerifySms, permViolation, forgotReply, b32encode, newTotpSecret, totpUri } = mod;
 const { variant } = await import(new URL('../scripts/presentation.mjs', import.meta.url).href);
 
 const OWNER = 'owner-1';
@@ -675,4 +675,27 @@ test('TOTP : secret lisible et code conforme au vecteur RFC 6238', async () => {
   assert.equal(await totpMatch(fresh, '000000', now), null, 'un mauvais code est refusé');
   assert.equal(publicUser({ id: 'u', totp_on: 1 }).totp, true);
   assert.equal(publicUser({ id: 'u' }).totp, false, 'désactivé par défaut');
+});
+
+test('plafond absolu : une session ne dépasse jamais 90 jours', () => {
+  const created = 1_700_000_000_000;
+  const expires = created + SESSION_DAYS * 86400000;
+  assert.equal(sessionHardEnd(created, expires), created + SESSION_MAX_DAYS * 86400000, 'quatre-vingt-dix jours après l’ouverture');
+  /* Session ouverte avant l'ajout de la colonne `created` : la date se déduit
+     de l'expiration, pour ne pas la prolonger à vie. */
+  assert.equal(sessionHardEnd(null, expires), created + SESSION_MAX_DAYS * 86400000, 'date déduite de l’expiration');
+  /* Sans date du tout, la fin absolue tombe quatre-vingt-dix jours après
+     l'origine : une telle session est déjà rejetée par son expiration vide. */
+  assert.equal(sessionHardEnd(0, 0), SESSION_MAX_DAYS * 86400000, 'une session sans date ne se prolonge pas');
+});
+
+test('verrouillage de connexion : paliers 15 min, 1 h, 24 h', () => {
+  assert.equal(lockFor(1), 0, 'un essai raté ne bloque pas');
+  assert.equal(lockFor(9), 0, 'neuf essais encore permis');
+  assert.equal(lockFor(10), 15 * 60000, 'dix essais : quinze minutes');
+  assert.equal(lockFor(14), 15 * 60000, 'quinze minutes jusqu’à quatorze essais');
+  assert.equal(lockFor(15), 3600000, 'quinze essais : une heure');
+  assert.equal(lockFor(19), 3600000, 'une heure jusqu’à dix-neuf essais');
+  assert.equal(lockFor(20), 86400000, 'vingt essais : un jour');
+  assert.equal(lockFor(200), 86400000, 'le palier ne grandit plus au-delà');
 });
