@@ -261,7 +261,7 @@
       <div class="cards" id="healthCards"></div>
       <div class="card">
         <h3>Comptes bloqués <span class="badge warn" id="healthLocksCount">0</span></h3>
-        <p class="hint" style="margin-top:0">Dix essais ratés ferment un identifiant quinze minutes, quinze essais une heure, vingt essais un jour. Le bouton « Débloquer » est dans l'onglet Boutiques.</p>
+        <p class="hint" style="margin-top:0">Dix essais ratés ferment un identifiant quinze minutes, quinze essais une heure, vingt essais un jour. Le bouton « Débloquer » ci-dessous efface le verrou sans attendre.</p>
         <div id="healthLocks"><p class="empty">—</p></div>
         <p class="hint" id="healthMailState"></p>
       </div>
@@ -1099,8 +1099,8 @@
     }
   });
 
-  /* Santé : sessions ouvertes, identifiants bloqués, place prise. Aucune
-     action ici, seulement de quoi décider (débloquer se fait dans Boutiques). */
+  /* Santé : sessions ouvertes, identifiants bloqués, place prise. Le verrou
+     d'un identifiant peut être levé directement ici. */
   async function loadHealth() {
     const cards = document.getElementById('healthCards');
     const tables = document.getElementById('healthTables');
@@ -1121,7 +1121,7 @@
       const list = d.locks || [];
       document.getElementById('healthLocksCount').textContent = num(list.length);
       locks.innerHTML = list.length
-        ? list.map((l) => `<div class="code"><div><b>${esc(l.who)}</b><div class="hint" style="margin:0">${num(l.fails)} essai(s) raté(s)</div></div><div class="hint" style="margin:0">jusqu’à ${when(l.until)}</div></div>`).join('')
+        ? list.map((l) => `<div class="code"><div><b>${esc(l.who)}</b><div class="hint" style="margin:0">${num(l.fails)} essai(s) raté(s)</div></div><div style="display:flex;gap:8px;align-items:center"><div class="hint" style="margin:0">jusqu’à ${when(l.until)}</div><button class="btn small" type="button" data-unlock-who="${esc(l.who)}">Débloquer</button></div></div>`).join('')
         : '<p class="empty">Aucun identifiant bloqué.</p>';
       const rows = [
         ['utilisateurs', c.users], ['sessions ouvertes', c.sessionsActive], ['boutiques (state)', c.state],
@@ -1148,6 +1148,26 @@
     }
   }
   document.getElementById('healthReload').onclick = loadHealth;
+
+  /* Débloquer un identifiant directement depuis l'onglet Santé. */
+  document.getElementById('healthLocks').addEventListener('click', async (e) => {
+    const btn = e.target.closest('button[data-unlock-who]');
+    if (!btn) return;
+    btn.disabled = true;
+    try {
+      const r = await fetch('/api/admin/unlock', {
+        method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ who: btn.dataset.unlockWho }),
+      });
+      if (r.status === 401) { showLogin('Votre session a expiré. Entrez le code à nouveau.'); return; }
+      if (!r.ok) throw new Error();
+      toast('Identifiant débloqué.');
+      await loadHealth();
+    } catch {
+      btn.disabled = false;
+      toast('Déblocage impossible. Réessayez.');
+    }
+  });
 
   /* Essai d'e-mail : confirme la clé Resend et l'expéditeur validé avant
      qu'un commerçant ait besoin d'un code. */

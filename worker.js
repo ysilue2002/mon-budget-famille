@@ -850,6 +850,9 @@ async function purgeExpired(env) {
       /* Copies de factures que plus personne n'ouvre : même règle que lors de
          la publication, pour qu'un compte inactif ne les garde pas à vie. */
       env.DB.prepare('DELETE FROM public_docs WHERE updated < ?').bind(now - 400 * 86400000),
+      /* Verrous de connexion expirés ou abandonnés depuis plus de sept jours :
+         ils ne servent plus et encombreraient la table. */
+      env.DB.prepare('DELETE FROM login_locks WHERE until < ? OR last < ?').bind(now, now - 7 * 86400000),
     ]);
   } catch (e) {
     /* Un entretien raté ne doit jamais faire échouer la requête du commerçant. */
@@ -2038,21 +2041,36 @@ async function api(request, env, url, ctx) {
      compteurs d'essais qui portent son e-mail ou son numéro. */
   if (path === '/api/admin/unlock' && request.method === 'POST') {
     const body = await readBody(request);
-    const target = await env.DB.prepare('SELECT id, email, phone FROM users WHERE id = ?').bind(String(body.id || '')).first();
-    if (!target) return json({ error: 'user' }, 404);
-    const patterns = unlockPatterns(target.email, target.phone);
-    if (!patterns.length) return json({ error: 'user' }, 404);
-    const res = await env.DB.prepare(`DELETE FROM throttle WHERE ${patterns.map(() => 'key LIKE ?').join(' OR ')}`).bind(...patterns).run();
-    const freed = Number((res.meta && res.meta.changes) || 0);
+    let email = '';
+    let phone = '';
+    let whoDirect = '';
+    if (body.who) {
+      /* Déblocage depuis l'onglet Santé : l'identifiant est connu directement
+         (e-mail ou numéro), sans compte à retrouver. */
+      const w = String(body.who || '').trim();
+      if (w.includes('@')) { email = w; whoDirect = w.toLowerCase(); }
+      else { phone = w; whoDirect = digitsOf(w); }
+    } else {
+      const target = await env.DB.prepare('SELECT id, email, phone FROM users WHERE id = ?').bind(String(body.id || '')).first();
+      if (!target) return json({ error: 'user' }, 404);
+      email = String(target.email || '');
+      phone = String(target.phone || '');
+    }
+    const patterns = unlockPatterns(email, phone);
+    let freed = 0;
+    if (patterns.length) {
+      const res = await env.DB.prepare(`DELETE FROM throttle WHERE ${patterns.map(() => 'key LIKE ?').join(' OR ')}`).bind(...patterns).run();
+      freed = Number((res.meta && res.meta.changes) || 0);
+    }
     /* Le verrou progressif porte sur l'identifiant exact : on efface aussi
        cette ligne, sinon « Débloquer » laisserait le compte fermé. */
-    const lockKeys = [String(target.email || '').trim().toLowerCase(), digitsOf(target.phone || '')].filter(Boolean);
+    const lockKeys = whoDirect ? [whoDirect] : [String(email || '').trim().toLowerCase(), digitsOf(phone || '')].filter(Boolean);
     let locks = 0;
     if (lockKeys.length) {
       const lr = await env.DB.prepare(`DELETE FROM login_locks WHERE ${lockKeys.map(() => 'who = ?').join(' OR ')}`).bind(...lockKeys).run();
       locks = Number((lr.meta && lr.meta.changes) || 0);
     }
-    const who = String(target.email || '').trim().toLowerCase() || digitsOf(target.phone || '');
+    const who = whoDirect || (String(email || '').trim().toLowerCase() || digitsOf(phone || ''));
     await adminLog(env, admin.email, 'unlock', who, `${freed} compteur(s) effacé(s)${locks ? ' · ' + locks + ' verrou(s)' : ''}`);
     return json({ ok: true, freed, locks });
   }
