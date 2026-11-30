@@ -266,6 +266,15 @@
         <p class="hint" id="healthMailState"></p>
       </div>
       <div class="card">
+        <h3>Code d’administration</h3>
+        <p class="hint" id="adminCodeState" style="margin-top:0">—</p>
+        <button class="btn" id="adminCodeRotate" type="button">Changer le code d’administration</button>
+        <button class="btn out" id="adminCodeReset" type="button">Revenir au code des secrets</button>
+        <label for="adminCodeValue" id="adminCodeLabel" hidden>Nouveau code (il ne sera plus affiché)</label>
+        <input id="adminCodeValue" type="text" readonly hidden autocomplete="off" spellcheck="false">
+        <p class="hint" id="adminCodeMsg"></p>
+      </div>
+      <div class="card">
         <h3>Taille des tables</h3>
         <div id="healthTables"><p class="empty">—</p></div>
         <p class="hint" id="healthPurge"></p>
@@ -1131,6 +1140,10 @@
       ];
       const max = Math.max(1, ...rows.map(([, n]) => Number(n) || 0));
       tables.innerHTML = rows.map(([label, n]) => bar(label, n, max)).join('');
+      const codeAt = Number(d.codeRotatedAt) || 0;
+      document.getElementById('adminCodeState').textContent = codeAt
+        ? `Dernier changement le ${when(codeAt)}. L’ancien code ne marche plus.`
+        : 'Code d’origine (secret ADMIN_CODE) : jamais changé depuis l’application.';
       const purge = Number(d.purgeAt) || 0;
       document.getElementById('healthPurge').textContent = purge
         ? `Dernier entretien le ${when(purge)}. Les sessions expirent au plus tard ${num(d.sessionMaxDays)} jours après leur ouverture.`
@@ -1148,6 +1161,59 @@
     }
   }
   document.getElementById('healthReload').onclick = loadHealth;
+
+  /* Rotation du code commun : le nouveau s'affiche une seule fois ici. */
+  document.getElementById('adminCodeRotate').addEventListener('click', async () => {
+    const btn = document.getElementById('adminCodeRotate');
+    const msg = document.getElementById('adminCodeMsg');
+    const input = document.getElementById('adminCodeValue');
+    if (!confirm('Créer un nouveau code d’administration ? L’ancien ne marchera plus.')) return;
+    btn.disabled = true;
+    msg.className = 'hint';
+    msg.textContent = 'Création…';
+    try {
+      const r = await fetch('/api/admin/code', {
+        method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json' }, body: '{}',
+      });
+      if (r.status === 401) { showLogin('Votre session a expiré. Entrez le code à nouveau.'); return; }
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok || !d.code) throw new Error();
+      document.getElementById('adminCodeLabel').hidden = false;
+      input.hidden = false;
+      input.value = d.code;
+      input.focus();
+      input.select();
+      msg.className = 'hint ok';
+      msg.textContent = 'Notez ce code maintenant : il ne sera plus affiché après avoir quitté cette page.';
+      await loadHealth();
+    } catch {
+      msg.className = 'hint err';
+      msg.textContent = 'Code non changé. Réessayez.';
+    } finally { btn.disabled = false; }
+  });
+
+  /* Retour au code des secrets : la surcharge en base disparaît. */
+  document.getElementById('adminCodeReset').addEventListener('click', async () => {
+    const btn = document.getElementById('adminCodeReset');
+    const msg = document.getElementById('adminCodeMsg');
+    if (!confirm('Revenir au code des secrets ADMIN_CODE ? Le code tourné ne marchera plus.')) return;
+    btn.disabled = true;
+    msg.className = 'hint';
+    msg.textContent = 'Retour…';
+    try {
+      const r = await fetch('/api/admin/code', { method: 'DELETE', credentials: 'same-origin' });
+      if (r.status === 401) { showLogin('Votre session a expiré. Entrez le code à nouveau.'); return; }
+      if (!r.ok) throw new Error();
+      document.getElementById('adminCodeValue').hidden = true;
+      document.getElementById('adminCodeLabel').hidden = true;
+      msg.className = 'hint ok';
+      msg.textContent = 'Le code des secrets est de nouveau le seul valable.';
+      await loadHealth();
+    } catch {
+      msg.className = 'hint err';
+      msg.textContent = 'Retour impossible. Réessayez.';
+    } finally { btn.disabled = false; }
+  });
 
   /* Débloquer un identifiant directement depuis l'onglet Santé. */
   document.getElementById('healthLocks').addEventListener('click', async (e) => {

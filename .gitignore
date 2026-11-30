@@ -14,3 +14,6 @@ dev.log
 
 .DS_Store
 Thumbs.db
+
+# Clés déposées à la main pour les secrets Sites (jamais versionnées)
+.secrets/

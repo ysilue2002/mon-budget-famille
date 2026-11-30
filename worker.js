@@ -1148,6 +1148,25 @@ function adminCodes(env) {
 }
 const adminSigningKey = (env) => String(env.ADMIN_CODE || [...adminCodes(env).values()][0] || '');
 const codeForAdmin = (env, email) => adminCodes(env).get(String(email || '').trim().toLowerCase()) || String(env.ADMIN_CODE || '');
+/* Le code commun peut être remplacé depuis Santé sans toucher aux secrets :
+   seule son empreinte est gardée en base. Le secret ADMIN_CODE reste la
+   valeur de départ, et un code personnel d'ADMIN_CODES passe toujours avant.
+   Le retour au code des secrets efface la ligne (bouton dans Santé). */
+async function adminCodeHash(env) {
+  try {
+    const row = await env.DB.prepare("SELECT value FROM app_config WHERE key = 'adminCodeHash'").first();
+    return row ? String(row.value || '') : '';
+  } catch { return ''; }
+}
+/* Vingt caractères, sans 0/o/1/l : un code se lit au téléphone et se tape
+   sans hésiter. */
+function newAdminCode() {
+  const alphabet = 'abcdefghijkmnpqrstuvwxyz23456789';
+  const bytes = crypto.getRandomValues(new Uint8Array(20));
+  let out = '';
+  for (const b of bytes) out += alphabet[b % alphabet.length];
+  return out;
+}
 
 /* Clés de limitation à effacer pour débloquer un compte. Le « %: » devant
    l'identifiant est indispensable : sans lui, débloquer a@x.com effacerait
@@ -1664,7 +1683,11 @@ async function api(request, env, url, ctx) {
     if (await blocked(env, ipKey, 20) || await blocked(env, mailKey, 8)) return json({ error: 'slow' }, 429);
     /* Le code est comparé par empreintes : même longueur, même temps, et
        aucune trace du vrai code dans la réponse. */
-    const expectedCode = codeForAdmin(env, email);
+    const personal = adminCodes(env).get(email);
+    const storedHash = personal ? '' : await adminCodeHash(env);
+    const expectedHash = personal
+      ? await sha256(personal)
+      : (storedHash || (env.ADMIN_CODE ? await sha256(String(env.ADMIN_CODE)) : ''));
     /* Deux serrures quand ADMIN_TOTP est posé pour cette personne : le code
        d'administration, puis les six chiffres de son téléphone — et chaque
        code à six chiffres ne sert qu'une fois. */
@@ -1679,8 +1702,8 @@ async function api(request, env, url, ctx) {
       backup = await useBackupCode(env, email, body.totp);
       if (backup) { second = true; counter = null; }
     }
-    const ok = adminEmailOk(email, list) && !!expectedCode
-      && same(await sha256(code), await sha256(expectedCode)) && second;
+    const ok = adminEmailOk(email, list) && !!expectedHash
+      && same(await sha256(code), expectedHash) && second;
     if (!ok) {
       await tooMany(env, ipKey, 20, 15 * 60000);
       await tooMany(env, mailKey, 8, 15 * 60000);
@@ -1721,6 +1744,29 @@ async function api(request, env, url, ctx) {
     const codes = await issueBackupCodes(env, email);
     await adminLog(env, email, 'totp-backup', null, `${codes.length} codes de secours créés`);
     return json({ codes, left: codes.length });
+  }
+
+  /* Rotation du code commun depuis Santé : le nouveau code n'est affiché
+     qu'une fois, puis seule son empreinte reste. Les sessions déjà ouvertes
+     ne sont pas fermées : elles expirent d'elles-mêmes en huit heures. */
+  if (path === '/api/admin/code' && request.method === 'POST') {
+    const email = String(admin.email || '').trim().toLowerCase();
+    const code = newAdminCode();
+    await env.DB.prepare("INSERT INTO app_config (key, value) VALUES ('adminCodeHash', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
+      .bind(await sha256(code)).run();
+    await env.DB.prepare("INSERT INTO app_config (key, value) VALUES ('adminCodeRotatedAt', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
+      .bind(String(Date.now())).run();
+    await adminLog(env, email, 'config', 'code administration', 'rotation depuis Santé');
+    return json({ ok: true, code });
+  }
+
+  /* Retour au code des secrets : la surcharge en base disparaît. Utile quand
+     le code tourné est perdu mais qu'une session est encore ouverte. */
+  if (path === '/api/admin/code' && request.method === 'DELETE') {
+    const email = String(admin.email || '').trim().toLowerCase();
+    await env.DB.prepare("DELETE FROM app_config WHERE key IN ('adminCodeHash', 'adminCodeRotatedAt')").run();
+    await adminLog(env, email, 'config', 'code administration', 'retour au code des secrets');
+    return json({ ok: true });
   }
 
   /* ---------------- tableau de bord administrateur ---------------- */
@@ -2271,6 +2317,7 @@ async function api(request, env, url, ctx) {
     const counts = {};
     for (const table of tables) counts[table] = await one(`SELECT COUNT(*) AS n FROM ${table}`);
     const purgeRow = await env.DB.prepare("SELECT value FROM app_config WHERE key = 'purgeAt'").first().catch(() => null);
+    const codeRow = await env.DB.prepare("SELECT value FROM app_config WHERE key = 'adminCodeRotatedAt'").first().catch(() => null);
     const lockRows = await env.DB.prepare('SELECT who, fails, until FROM login_locks WHERE until > ? ORDER BY until DESC LIMIT 10').bind(now).all().catch(() => ({ results: [] }));
     return json({
       counts: {
@@ -2282,6 +2329,7 @@ async function api(request, env, url, ctx) {
       },
       locks: (lockRows.results || []).map((r) => ({ who: String(r.who || ''), fails: Number(r.fails) || 0, until: Number(r.until) || 0 })),
       purgeAt: purgeRow ? Number(purgeRow.value) || 0 : 0,
+      codeRotatedAt: codeRow ? Number(codeRow.value) || 0 : 0,
       mail: !!env.RESEND_API_KEY,
       mailFrom: env.MAIL_FROM ? String(env.MAIL_FROM) : '',
       sms: smsReady(env),

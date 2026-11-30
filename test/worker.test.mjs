@@ -10,9 +10,9 @@ import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const source = fs.readFileSync(path.join(root, 'worker.js'), 'utf8')
-  + '\nexport { maskState, restoreMasked, publicUser, parsePerms, publicDocHtml, cleanSrc, SIGNUP_LIMIT, SIGNUP_WINDOW_MS, signupGuard, newRefCode, refSrc, isAdmin, extendPremium, canAddStaff, isPremiumUntil, validSupportWa, adminToken, adminFromToken, newPremiumCode, codeExpired, newResetCode, normalizeResetCode, OFFICIAL_URL_RE, adminCodes, codeForAdmin, adminSigningKey, stripeEvent, unlockPatterns, sessionHardEnd, lockFor, SESSION_MAX_DAYS, SESSION_DAYS, totpAt, totpOk, totpMatch, adminTotps, csvOf, newBackupCode, normalizeBackupCode, issueBackupCodes, useBackupCode, backupCodesLeft, expireStalePayments, PENDING_DAYS, needsExpiryWarning, needsApprovalAlert, PAY_WARN_DAYS, APPROVAL_ALERT_HOURS, smsReady, sendResetSms, sendSms, newPhoneCode, normalizePhoneCode, sendVerifySms, permViolation, forgotReply, b32encode, newTotpSecret, totpUri };\n';
+  + '\nexport { maskState, restoreMasked, publicUser, parsePerms, publicDocHtml, cleanSrc, SIGNUP_LIMIT, SIGNUP_WINDOW_MS, signupGuard, newRefCode, refSrc, isAdmin, extendPremium, canAddStaff, isPremiumUntil, validSupportWa, adminToken, adminFromToken, newPremiumCode, codeExpired, newResetCode, normalizeResetCode, OFFICIAL_URL_RE, adminCodes, codeForAdmin, adminSigningKey, stripeEvent, unlockPatterns, sessionHardEnd, lockFor, SESSION_MAX_DAYS, SESSION_DAYS, newAdminCode, totpAt, totpOk, totpMatch, adminTotps, csvOf, newBackupCode, normalizeBackupCode, issueBackupCodes, useBackupCode, backupCodesLeft, expireStalePayments, PENDING_DAYS, needsExpiryWarning, needsApprovalAlert, PAY_WARN_DAYS, APPROVAL_ALERT_HOURS, smsReady, sendResetSms, sendSms, newPhoneCode, normalizePhoneCode, sendVerifySms, permViolation, forgotReply, b32encode, newTotpSecret, totpUri };\n';
 const mod = await import('data:text/javascript;base64,' + Buffer.from(source, 'utf8').toString('base64'));
-const { maskState, restoreMasked, publicUser, parsePerms, publicDocHtml, cleanSrc, SIGNUP_LIMIT, SIGNUP_WINDOW_MS, signupGuard, newRefCode, refSrc, isAdmin, extendPremium, canAddStaff, isPremiumUntil, validSupportWa, adminToken, adminFromToken, newPremiumCode, codeExpired, newResetCode, normalizeResetCode, OFFICIAL_URL_RE, adminCodes, codeForAdmin, adminSigningKey, stripeEvent, unlockPatterns, sessionHardEnd, lockFor, SESSION_MAX_DAYS, SESSION_DAYS, totpAt, totpOk, totpMatch, adminTotps, csvOf, newBackupCode, normalizeBackupCode, issueBackupCodes, useBackupCode, backupCodesLeft, expireStalePayments, PENDING_DAYS, needsExpiryWarning, needsApprovalAlert, PAY_WARN_DAYS, APPROVAL_ALERT_HOURS, smsReady, sendResetSms, sendSms, newPhoneCode, normalizePhoneCode, sendVerifySms, permViolation, forgotReply, b32encode, newTotpSecret, totpUri } = mod;
+const { maskState, restoreMasked, publicUser, parsePerms, publicDocHtml, cleanSrc, SIGNUP_LIMIT, SIGNUP_WINDOW_MS, signupGuard, newRefCode, refSrc, isAdmin, extendPremium, canAddStaff, isPremiumUntil, validSupportWa, adminToken, adminFromToken, newPremiumCode, codeExpired, newResetCode, normalizeResetCode, OFFICIAL_URL_RE, adminCodes, codeForAdmin, adminSigningKey, stripeEvent, unlockPatterns, sessionHardEnd, lockFor, SESSION_MAX_DAYS, SESSION_DAYS, newAdminCode, totpAt, totpOk, totpMatch, adminTotps, csvOf, newBackupCode, normalizeBackupCode, issueBackupCodes, useBackupCode, backupCodesLeft, expireStalePayments, PENDING_DAYS, needsExpiryWarning, needsApprovalAlert, PAY_WARN_DAYS, APPROVAL_ALERT_HOURS, smsReady, sendResetSms, sendSms, newPhoneCode, normalizePhoneCode, sendVerifySms, permViolation, forgotReply, b32encode, newTotpSecret, totpUri } = mod;
 const { variant } = await import(new URL('../scripts/presentation.mjs', import.meta.url).href);
 
 const OWNER = 'owner-1';
@@ -321,20 +321,20 @@ test('seuls les comptes listés entrent dans l’administration', () => {
 });
 
 test('la connexion administrateur exige un e-mail autorisé et le bon code', async () => {
-  const env = { ADMIN_EMAILS: 'ysilue2002@gmail.com, ysilue2002@yahoo.fr', ADMIN_CODE: 'entrepreneuriat2015' };
+  const env = { ADMIN_EMAILS: 'patron@boutique.ci, seconde@boutique.ci', ADMIN_CODE: 'code-de-test' };
   const future = Date.now() + 3600000;
-  for (const email of ['ysilue2002@gmail.com', 'ysilue2002@yahoo.fr']) {
+  for (const email of ['patron@boutique.ci', 'seconde@boutique.ci']) {
     const token = await adminToken(env, email, future);
     const who = await adminFromToken(env, token);
     assert.equal(who && who.email, email, 'les deux e-mails passent');
   }
-  const token = await adminToken(env, 'ysilue2002@gmail.com', future);
-  assert.equal(await adminFromToken(env, token.replace('ysilue2002', 'intrus')), null, 'e-mail modifié : refusé');
+  const token = await adminToken(env, 'patron@boutique.ci', future);
+  assert.equal(await adminFromToken(env, token.replace('patron', 'intrus')), null, 'e-mail modifié : refusé');
   assert.equal(await adminFromToken(env, token + 'x'), null, 'signature modifiée : refusée');
   assert.equal(await adminFromToken(env, await adminToken(env, 'autre@test.ci', future)), null, 'e-mail hors liste : refusé');
-  assert.equal(await adminFromToken(env, await adminToken(env, 'ysilue2002@gmail.com', Date.now() - 1000)), null, 'session expirée : refusée');
+  assert.equal(await adminFromToken(env, await adminToken(env, 'patron@boutique.ci', Date.now() - 1000)), null, 'session expirée : refusée');
   assert.equal(await adminFromToken({ ...env, ADMIN_CODE: 'autre-code' }, token), null, 'autre code : refusé');
-  assert.equal(await adminToken({ ADMIN_EMAILS: env.ADMIN_EMAILS }, 'ysilue2002@gmail.com', future), '', 'sans code, rien n’est signé');
+  assert.equal(await adminToken({ ADMIN_EMAILS: env.ADMIN_EMAILS }, 'patron@boutique.ci', future), '', 'sans code, rien n’est signé');
 });
 
 /* Chaque personne du support peut avoir son code : le journal dit alors qui a
@@ -347,6 +347,15 @@ test('chaque personne du support peut avoir son propre code', () => {
   assert.equal(adminCodes(env).size, 1);
   assert.equal(adminSigningKey({ ADMIN_CODES: 'c@test.ci:solo' }), 'solo', 'sans ADMIN_CODE, le premier code signe');
   assert.equal(adminSigningKey({}), '', 'aucun code : rien n’est signé');
+});
+
+/* Le code tourné depuis Santé : vingt caractères, sans 0/o/1/l, différent à
+   chaque appel. */
+test('le code tourné fait vingt caractères sans caractère ambigu', () => {
+  const code = newAdminCode();
+  assert.equal(code.length, 20);
+  assert.match(code, /^[abcdefghijkmnpqrstuvwxyz23456789]{20}$/);
+  assert.notEqual(newAdminCode(), code);
 });
 
 /* Second facteur : les vecteurs de la RFC 6238, puis une vérification réelle

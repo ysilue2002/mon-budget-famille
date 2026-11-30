@@ -396,6 +396,27 @@ révocation d'IP ni de CAPTCHA ; l'e-mail et le SMS ne sont pas branchés en
 production, donc la récupération passe encore par l'assistance ; le journal de
 sécurité n'envoie pas encore d'alerte (il se consulte et s'exporte).
 
+## Accès administrateur : retrouver ou changer le code
+
+1. Page `/admin`. Trois champs : un e-mail de `ADMIN_EMAILS`, le code commun
+   (`ADMIN_CODE`), et le code à 6 chiffres — ce dernier reste **vide** tant
+   qu'`ADMIN_TOTP` n'est pas posé.
+2. Le code n'est jamais envoyé par e-mail et Sites ne le réaffiche pas : perdu,
+   il se **remplace**, il ne se relit pas.
+3. Voie normale, session encore ouverte : onglet **Santé** → « Changer le code
+   d'administration ». Le nouveau code s'affiche une seule fois, puis seule son
+   empreinte reste en base (`app_config.adminCodeHash`). Les sessions déjà
+   ouvertes restent valables ; elles expirent au bout de 8 heures.
+4. Retour en arrière : Santé → « Revenir au code des secrets » efface cette
+   empreinte ; `ADMIN_CODE` redevient le seul code valable.
+5. Voie de secours sans aucune session : Sites → Secrets → `ADMIN_CODE`, puis
+   redéploiement. Si un code a été tourné depuis Santé, c'est l'empreinte en
+   base qui gagne : effacer `adminCodeHash` dans D1
+   (`DELETE FROM app_config WHERE key LIKE 'adminCode%';`), puis redéployer.
+6. Huit codes faux bloquent l'identifiant quinze minutes (« Trop d'essais »).
+   Les verrous listés dans Santé concernent les comptes de boutiques, pas la
+   page d'administration : pour elle, il suffit d'attendre.
+
 ## Prochaines étapes
 
 1. Poser les secrets d'envoi : `RESEND_API_KEY` et `MAIL_FROM` (expéditeur
