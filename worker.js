@@ -1368,9 +1368,9 @@ async function api(request, env, url, ctx) {
       /* Les numéros d'encaissement ne sortent que par /api/premium/offer : la
          configuration publique reste sans coordonnées de paiement. */
       const { payWave, payOm, priceMonth, ...pub } = cfg;
-      /* L'application a besoin de savoir si le SMS est branché pour ne pas
-         proposer un bouton de vérification qui échouerait. */
-      return json(Object.assign({}, pub, { sms: smsReady(env) }));
+      /* L'application a besoin de savoir si le SMS ou l'e-mail est branché
+         pour ne pas proposer un bouton d'envoi qui échouerait. */
+      return json(Object.assign({}, pub, { sms: smsReady(env), mail: !!env.RESEND_API_KEY }));
     } catch { return json(EMPTY_CONFIG); }
   }
 
@@ -2863,6 +2863,114 @@ async function api(request, env, url, ctx) {
     await env.DB.prepare('UPDATE users SET guarded = ? WHERE id = ?').bind(on ? 1 : 0, user.id).run();
     await secLog(env, user.id, on ? 'guarded-on' : 'guarded-off', 'durée de session');
     return json({ ok: true, guarded: on, sessionDays: sessionDays(on) });
+  }
+
+  /* Sortie du mode kiosque : le mot de passe de la session est redemandé,
+     avec un plafond d'essais. Un vendeur ne quitte pas l'écran simplifié seul. */
+  if (path === '/api/account/verify' && request.method === 'POST') {
+    if (!user) return json({ error: 'auth' }, 401);
+    if (await blocked(env, 'kiosk:' + user.id, 8)) return json({ error: 'slow' }, 429);
+    const body = await readBody(request);
+    const row = await env.DB.prepare('SELECT pass, salt FROM users WHERE id = ?').bind(user.id).first();
+    const ok = !!row && same(await pbkdf2(String(body.password || ''), row.salt), row.pass);
+    if (!ok) {
+      await tooMany(env, 'kiosk:' + user.id, 8, 15 * 60000);
+      await secLog(env, user.id, 'kiosk-exit-fail', 'mot de passe refusé');
+      return json({ error: 'current' }, 401);
+    }
+    await secLog(env, user.id, 'kiosk-exit', 'sortie du mode kiosque');
+    return json({ ok: true });
+  }
+
+  /* Export complet côté serveur : le compte, l'équipe, toutes les tables de
+     la boutique et les derniers événements de sécurité, dans un seul JSON.
+     Réservé au patron : un vendeur n'a pas à sortir les prix d'achat. */
+  if (path === '/api/export/all' && request.method === 'GET') {
+    if (!user) return json({ error: 'auth' }, 401);
+    if (user.ownerId) return json({ error: 'owner' }, 403);
+    const owner = user.id;
+    const st = await env.DB.prepare('SELECT json, rev, updated FROM state WHERE user_id = ?').bind(owner).first();
+    const acc = await env.DB.prepare('SELECT id, email, phone, name, created, premium_until FROM users WHERE id = ?').bind(owner).first();
+    const team = await env.DB.prepare('SELECT id, email, phone, name, role, perms, created FROM users WHERE owner_id = ? ORDER BY created').bind(owner).all();
+    const logs = await env.DB.prepare('SELECT at, action, detail FROM security_log WHERE user_id = ? ORDER BY id DESC LIMIT 200').bind(owner).all();
+    let state = null;
+    try { state = st ? JSON.parse(st.json) : null; } catch { state = null; }
+    return json({
+      exportedAt: Date.now(),
+      version: 1,
+      account: acc ? { id: acc.id, email: acc.email || null, phone: acc.phone || null, name: acc.name || null, created: Number(acc.created) || 0, premiumUntil: Number(acc.premium_until) || 0 } : null,
+      team: (team.results || []).map((r) => ({ id: r.id, email: r.email || null, phone: r.phone || null, name: r.name || null, role: r.role || 'staff', perms: parsePerms(r.perms), created: Number(r.created) || 0 })),
+      state,
+      rev: st ? Number(st.rev) || 0 : 0,
+      updated: st ? Number(st.updated) || 0 : 0,
+      securityLog: logs.results || [],
+    });
+  }
+
+  /* Relance d'une facture par SMS ou e-mail, quand un envoi est branché. Le
+     texte est construit ici à partir de la facture enregistrée : le navigateur
+     ne choisit ni le numéro, ni l'adresse, ni le montant. Vingt par heure. */
+  if (path === '/api/remind/sms' && request.method === 'POST') {
+    if (!user) return json({ error: 'auth' }, 401);
+    if (!smsReady(env) && !env.RESEND_API_KEY) return json({ error: 'sms' }, 503);
+    if (await blocked(env, 'remind:' + user.id, 20)) return json({ error: 'slow' }, 429);
+    const body = await readBody(request);
+    const row = await env.DB.prepare('SELECT json FROM state WHERE user_id = ?').bind(dataOwner(user)).first();
+    let st = {};
+    try { st = JSON.parse((row && row.json) || '{}'); } catch { st = {}; }
+    const doc = (Array.isArray(st.docs) ? st.docs : []).find((d) => d && String(d.id) === String(body.docId || ''));
+    if (!doc) return json({ error: 'notfound' }, 404);
+    const party = (Array.isArray(st.parties) ? st.parties : []).find((p) => p && p.name === doc.party) || {};
+    const phone = String(doc.clientPhone || party.phone || '');
+    const email = validEmail(String(doc.clientEmail || party.email || '').trim()) ? String(doc.clientEmail || party.email).trim() : '';
+    const total = Math.round(Number(doc.total) || 0);
+    const amount = total + Math.round((total * Math.max(0, Number(doc.vat) || 0)) / 100);
+    const cur = String((st.settings && st.settings.currency) || 'FCFA');
+    const when = String(doc.date || '').split('-').reverse().join('/');
+    const text = `Bonjour ${String(doc.party || '').slice(0, 40)}, la facture ${String(doc.number || '').slice(0, 24)} du ${when} d'un montant de ${amount} ${cur} reste a regler. Merci. ${String(st.shop || '').slice(0, 60)}`.replace(/\s+/g, ' ').trim();
+    if (digitsOf(phone).length < 8 && !email) return json({ error: 'phone' }, 400);
+    await tooMany(env, 'remind:' + user.id, 20, 60 * 60000);
+    let sent = false;
+    let channel = '';
+    if (smsReady(env) && digitsOf(phone).length >= 8) {
+      sent = await sendSms(env, phone, text);
+      channel = sent ? 'sms' : '';
+      if (!sent) await noteSmsFail(env, phone, 'relance facture');
+    }
+    /* Le SMS indisponible ou en échec ne condamne pas la relance : l'e-mail
+       prend le relais quand la facture porte une adresse. */
+    if (!sent && email && env.RESEND_API_KEY) {
+      sent = await sendTextMail(env, email, 'Assistant Commercial : facture à régler', text);
+      channel = sent ? 'email' : '';
+    }
+    await secLog(env, user.id, sent ? 'remind-' + channel : 'remind-fail', String(doc.number || ''));
+    return json({ ok: true, sent, channel });
+  }
+
+  /* Vente enregistrée hors des horaires d'ouverture : le patron est prévenu
+     par SMS et/ou e-mail quand un envoi est branché. Sans fournisseur, la
+     vente reste signalée dans l'application et dans le journal admin. */
+  if (path === '/api/alerts/hours' && request.method === 'POST') {
+    if (!user) return json({ error: 'auth' }, 401);
+    const ownerId = dataOwner(user);
+    if (await blocked(env, 'hours:' + ownerId, 6)) return json({ error: 'slow' }, 429);
+    const body = await readBody(request);
+    const row = await env.DB.prepare('SELECT json FROM state WHERE user_id = ?').bind(ownerId).first();
+    let st = {};
+    try { st = JSON.parse((row && row.json) || '{}'); } catch { st = {}; }
+    const price = Math.max(0, Math.round(Number(body.total) || 0));
+    const shop = String(st.shop || '').slice(0, 60);
+    const at = /^\d{2}:\d{2}$/.test(String(body.time || '')) ? String(body.time) : '--:--';
+    const from = Math.max(0, Math.min(23, Math.round(Number(body.from) || 0)));
+    const to = Math.max(0, Math.min(23, Math.round(Number(body.to) || 0)));
+    const cur = String((st.settings && st.settings.currency) || 'FCFA');
+    const text = `Assistant Commercial : vente de ${price} ${cur} a ${at}, hors des horaires (${from}h-${to}h). Boutique ${shop}`.replace(/\s+/g, ' ').slice(0, 300);
+    await tooMany(env, 'hours:' + ownerId, 6, 60 * 60000);
+    const owner = await env.DB.prepare('SELECT email, phone FROM users WHERE id = ?').bind(ownerId).first();
+    const sms = owner && owner.phone ? await sendSms(env, owner.phone, text) : false;
+    const mail = owner && owner.email ? await sendTextMail(env, owner.email, 'Assistant Commercial : vente hors horaires', text) : false;
+    await adminLog(env, shop || 'boutique', 'hors-horaires', String(ownerId), `${price} · ${sms ? 'sms' : '—'} / ${mail ? 'mail' : '—'}`);
+    return json({ ok: true, sms, mail });
   }
 
   /* Les appareils connectés du compte : date d'ouverture, dernière activité,

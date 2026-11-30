@@ -28,7 +28,7 @@ const formOptions = (sel) => COMPANY_FORMS.map((f) => `<option value="${f}" ${f 
 const fresh = () => ({
   shop: '', products: [], parties: [], suppliers: [], sales: [], expenses: [], withdrawals: [], docs: [], debts: [], moves: [], mailLog: [], log: [], tomb: [],
   seq: { DEV: 0, FAC: 0 },
-  settings: { lang: 'fr', ads: false, reminder: { ...DEFAULTS }, invReminder: {}, invRemindDays: 7, autoRemind: false, autoRemindDay: '', autoRemindInfo: null, country: 'CI', currency: 'FCFA', companyForm: '', city: '', district: '', address: '', vat: 18, remindDays: 30, inactiveDays: 30, autoRemindInactive: false },
+  settings: { lang: 'fr', ads: false, reminder: { ...DEFAULTS }, invReminder: {}, invRemindDays: 7, autoRemind: false, autoRemindDay: '', autoRemindInfo: null, country: 'CI', currency: 'FCFA', companyForm: '', city: '', district: '', address: '', vat: 18, remindDays: 30, inactiveDays: 30, autoRemindInactive: false, autoSms: false, hoursAlert: false, openFrom: 8, openTo: 20 },
   meta: { lastSync: null, updated: 0, rev: 0, mv: 0 },
 });
 /* Garde-fou de taille : le serveur refuse au-delà de 2 Mo (worker.js). Prévenir
@@ -76,6 +76,9 @@ let OFFICIAL = '';
 /* SMS branché côté serveur : sans lui, le bouton « Vérifier mon numéro »
    mènerait à une erreur. On le cache au lieu de le laisser mourir. */
 let SMS_ON = false;
+let MAIL_ON = false;
+/* Relance par SMS ou, à défaut, par e-mail : un seul des deux suffit. */
+const reminderReady = () => SMS_ON || MAIL_ON;
 
 /* Consentement aux cookies publicitaires. « yes » seulement après un clic sur
    Accepter : sans choix, ou après un refus, aucune annonce n'est chargée. */
@@ -380,6 +383,21 @@ function applyTheme() {
   const meta = document.querySelector('meta[name="theme-color"]');
   if (meta) meta.setAttribute('content', on ? '#0b2416' : '#14532d');
 }
+/* Mode kiosque : un réglage de l'appareil, pas de la boutique. Les réglages
+   disparaissent, les suppressions sont bloquées, et la session se ferme après
+   cinq minutes sans activité. La sortie demande le mot de passe du compte. */
+const KIOSK_KEY = KEY + '.kiosk';
+const kioskOn = () => { try { return localStorage.getItem(KIOSK_KEY) === '1'; } catch { return false; } };
+function setKiosk(on) {
+  try {
+    if (on) localStorage.setItem(KIOSK_KEY, '1');
+    else localStorage.removeItem(KIOSK_KEY);
+  } catch {}
+}
+let kioskLast = Date.now();
+let kioskWatch = null;
+let kioskTaps = 0;
+let kioskTapTimer = null;
 function applyBigText() {
   const s = fontScale();
   document.body.classList.toggle('bigText', s !== 'n');
@@ -389,6 +407,11 @@ function applyBigText() {
 function render() {
   applyLang();
   applyBigText();
+  /* En kiosque, l'en-tête ne garde que le logo et le nom de la boutique. */
+  const gearBtn = document.getElementById('gearBtn');
+  if (gearBtn) gearBtn.style.display = kioskOn() ? 'none' : '';
+  const netPill = document.getElementById('netState');
+  if (netPill) netPill.style.display = kioskOn() ? 'none' : '';
   document.getElementById('appName').textContent = T('app');
   document.getElementById('shopName').textContent = db.shop || T('shop');
   /* Logo de la boutique s'il a été chargé dans Réglages ; sinon le logo de
@@ -519,6 +542,7 @@ function vendre() {
       <button class="btn" data-act="bulkRemind">${T('bulkRemind')} (${forgotten.length})</button>
     </div>` : ''}
     ${autoWaNote()}
+    ${!isStaff() ? hoursCard() : ''}
     <div class="big">
       <button class="btn" data-act="sale">＋ ${T('sell')}</button>
       ${isStaff() ? '' : `<button class="btn out" data-act="expense">− ${T('expense')}</button>`}
@@ -589,6 +613,7 @@ function clients() {
         ${remindQueue().length ? `<button class="btn out" data-act="bulkRemind">${T('bulkRemind')} (${remindQueue().length})</button>` : ''}
         ${unpaidInvoices().map((d) => `<div class="row"><div><div class="t">${esc(d.number)} · ${money(amountOf(d))}</div><div class="s">${esc(d.party || '—')} · ${dayFR(d.date)} · ${d.remindedAt && daysSince(d.remindedAt) < 7 ? `<span class="tag warn">${remindLabel(d)}</span>` : remindLabel(d)}</div></div><div class="right">
           <button class="btn small" data-act="toggleInvoicePaid" data-id="${d.id}">${T('paidIt')}</button>
+          ${reminderReady() ? `<button class="btn small out" data-act="smsDocRemind" data-id="${d.id}">${T('remindSms')}</button>` : ''}
           <button class="btn small whats" data-act="waDocRemind" data-id="${d.id}">${T('remind')}</button></div></div>`).join('')}
       </div>` : ''}
       <div class="card"><h3>${T('owed')}</h3>
@@ -663,7 +688,7 @@ function filterDocs(q) {
 function docsList(list) {
   return list.map((d) => `<div class="row"><div><div class="t">${esc(d.number)} ${d.kind === 'FAC' ? (d.paidDate ? `<span class="tag ok">${T('invoicePaid')}</span>` : `<span class="tag warn">${T('invoiceUnpaid')}</span>`) : ''}</div>        <div class="s">${d.kind === 'DEV' ? T('quote') : T('invoice')} · ${dayFR(d.date)} · ${esc(d.party || '—')} · ${money(amountOf(d))}${d.paidDate ? ' · ' + T('invoicePaidOn') + ' ' + dayFR(d.paidDate) : ''}${d.saleId ? ' · ' + T('invoiceLinked') : ''}${d.kind === 'FAC' && !d.paidDate ? ' · ' + remindLabel(d) : ''}</div></div><div class="right">
         ${d.kind === 'FAC' ? `<button class="btn small out" data-act="toggleInvoicePaid" data-id="${d.id}">${d.paidDate ? T('markUnpaid') : T('markPaid')}</button>` : ''}
-        ${d.kind === 'FAC' && !d.paidDate ? `<button class="btn small whats" data-act="waDocRemind" data-id="${d.id}">${T('remind')}</button>` : ''}
+        ${d.kind === 'FAC' && !d.paidDate ? `${reminderReady() ? `<button class="btn small out" data-act="smsDocRemind" data-id="${d.id}">${T('remindSms')}</button>` : ''}<button class="btn small whats" data-act="waDocRemind" data-id="${d.id}">${T('remind')}</button>` : ''}
         ${d.kind === 'FAC' && !d.saleId ? `<button class="btn small" data-act="factureToSale" data-id="${d.id}">${T('createSale')}</button>` : ''}
         <button class="btn small" data-act="print" data-id="${d.id}">${T('print')}</button>
         <button class="btn small whats" data-act="waPdf" data-id="${d.id}">${T('sendWhatsApp')}</button>
@@ -1428,6 +1453,39 @@ function shortcutsModal() {
     <button class="btn out" data-close="1">${T('close')}</button>`);
   m.querySelectorAll('[data-close]').forEach((b) => { b.onclick = () => m.remove(); });
 }
+function kioskExitModal() {
+  const m = modal(`<div class="sheetHead"><h2>${T('kioskExit')}</h2><button class="sheetClose" data-close="1" aria-label="${esc(T('close'))}">✕</button></div>
+    <p class="hint">${T('kioskExitHint')}</p>
+    <label>${T('password')}</label><input id="kxPass" type="password" autocomplete="current-password">
+    <p class="err" id="kxErr"></p>
+    <button class="btn" id="kxOk">${T('kioskExitGo')}</button>
+    <button class="btn out" data-close="1">${T('cancel')}</button>`);
+  m.querySelectorAll('[data-close]').forEach((b) => { b.onclick = () => m.remove(); });
+  m.querySelector('#kxOk').onclick = async () => {
+    const r = await api('/api/account/verify', 'POST', { password: m.querySelector('#kxPass').value });
+    if (!r.ok) {
+      m.querySelector('#kxErr').textContent = r.status === 429 ? T('tooManyTries') : T('kioskExitBad');
+      return;
+    }
+    setKiosk(false);
+    m.remove(); render();
+    alert(T('kioskExitOk'));
+  };
+}
+/* Cinq minutes sans geste : la session se ferme et l'écran de connexion
+   revient. Un vendeur qui s'éloigne ne laisse pas la boutique ouverte. */
+function startKioskWatch() {
+  if (kioskWatch) return;
+  const touch = () => { kioskLast = Date.now(); };
+  ['pointerdown', 'keydown', 'touchstart', 'focus'].forEach((ev) => document.addEventListener(ev, touch, { passive: true }));
+  kioskWatch = setInterval(() => {
+    if (!kioskOn() || !me) { kioskLast = Date.now(); return; }
+    if (Date.now() - kioskLast > 5 * 60000) {
+      kioskLast = Date.now();
+      logout().catch(() => {}).then(() => location.reload());
+    }
+  }, 30000);
+}
 /* Raccourcis d'ordinateur : jamais dans un champ de saisie, jamais sous une
    fenêtre ouverte, jamais avec une touche de commande (sauf Ctrl/⌘+K). */
 document.addEventListener('keydown', (ev) => {
@@ -1822,7 +1880,7 @@ function saleModal(saleId) {
       ${pays.map((p) => `<div class="row"><div class="t">${money(p.amount)}</div><div class="right"><button class="btn small out" data-delpay="${p.id}">${T('delete')}</button></div></div>`).join('')}` : ''}
     <div class="sheetFoot"><p class="err" id="sErr"></p>
     <button class="btn" id="sOk">${src ? T('saveChanges') : T('saveSale')}</button>
-    <button class="btn out" id="sNo">${T('cancel')}</button>${src && !isStaff() ? `<button class="btn out" id="sDel" style="color:#b91c1c;border-color:#b91c1c">${T('deleteSale')}</button>` : ''}</div>`);
+    <button class="btn out" id="sNo">${T('cancel')}</button>${src && !isStaff() && !kioskOn() ? `<button class="btn out" id="sDel" style="color:#b91c1c;border-color:#b91c1c">${T('deleteSale')}</button>` : ''}</div>`);
   d.querySelector('#sNo').onclick = () => d.remove();
   d.querySelector('#sClose').onclick = () => d.remove();
   const prodSel = d.querySelector('#sProduct');
@@ -1939,7 +1997,7 @@ function saleModal(saleId) {
       }
     }
     logAct(src ? 'saleEdit' : 'sale', [sale.product, party].filter(Boolean).join(' · ') || T('sale'), total);
-    saveDB(); d.remove(); render(); if (!src) saleDone(sale);
+    saveDB(); d.remove(); render(); if (!src) { saleDone(sale); hoursAlertFor(sale); }
   };
 }
 const EXPENSE_LABELS = ['Transport', 'Loyer', 'Électricité', 'Salaire', 'Marchandise', 'Autre'];
@@ -2259,6 +2317,51 @@ function waRemindTargets() {
   });
   return out;
 }
+/* Heures d'ouverture : une vente saisie en dehors prévient le patron (SMS ou
+   e-mail si l'envoi est branché) et reste signalée dans l'application. */
+function outsideAt(when, st) {
+  const s = st || db.settings || {};
+  if (!s.hoursAlert) return false;
+  const from = Math.max(0, Math.min(23, Math.round(Number(s.openFrom) || 0)));
+  const to = Math.max(0, Math.min(23, Math.round(Number(s.openTo) || 0)));
+  if (from === to) return false;
+  const d = when instanceof Date ? when : new Date();
+  const h = d.getHours();
+  return from < to ? (h < from || h >= to) : (h < from && h >= to);
+}
+function hoursAlertFor(sale) {
+  if (!sale || !outsideAt(new Date())) return;
+  const h = new Date().getHours();
+  logAct('hours', T('hoursLogLabel'), Number(sale.total) || 0);
+  saveDB(false);
+  api('/api/alerts/hours', 'POST', {
+    total: Number(sale.total) || 0,
+    from: Number(db.settings.openFrom) || 0,
+    to: Number(db.settings.openTo) || 0,
+    time: String(h).padStart(2, '0') + ':00',
+  }).catch(() => {});
+}
+function hoursCard() {
+  const list = db.sales.filter((s) => s.date === todayISO() && s.u && outsideAt(new Date(s.u)));
+  if (!list.length) return '';
+  return `<div class="card" style="border-color:#f3d08a;background:#fffaeb"><h3>${T('hoursTitle')}</h3>
+    ${list.slice(0, 5).map((s) => `<div class="row"><div><div class="t">${money(s.total)}</div><div class="s">${clock(s.u)}${s.by ? ' · ' + esc(s.by) : ''}</div></div><div class="right"><span class="tag warn">${T('hoursTag')}</span></div></div>`).join('')}
+    <p class="hint">${T('hoursSeenHint')}</p></div>`;
+}
+/* Relances automatiques par SMS : les mêmes factures que la liste WhatsApp,
+   cinq au plus par jour, seulement si le fournisseur est branché et si le
+   patron l'a demandé. */
+function autoSmsSend(list) {
+  if (!reminderReady() || !db.settings.autoSms) return;
+  list.filter((x) => x.kind === 'client').slice(0, 5).forEach(async (x) => {
+    const r = await api('/api/remind/sms', 'POST', { docId: x.id });
+    if (!r.ok || !r.data || !r.data.sent) return;
+    const d = db.docs.find((dd) => dd.id === x.id);
+    if (d) { d.remindedAt = todayISO(); d.u = Date.now(); }
+    logRemind({ docId: x.id, number: (d && d.number) || '', party: x.name, amount: x.amount, channel: (r.data && r.data.channel) || 'sms', to: x.phone, ok: true });
+    saveDB();
+  });
+}
 /* Déclenchement à l'ouverture : on note le jour tout de suite (une seule
    préparation par jour), puis on montre la liste si elle n'est pas vide. */
 function autoRemind() {
@@ -2271,6 +2374,7 @@ function autoRemind() {
   /* L’accueil est redessiné avant la fenêtre : la liste du jour reste ainsi
      joignable d’un bouton, même après l’avoir fermée. */
   render();
+  if (db.settings.autoSms) autoSmsSend(list);
   if (list.length) autoWaModal(list);
 }
 /* Les relances du jour, une ligne par destinataire : le numéro est rappelé pour
@@ -2799,6 +2903,15 @@ async function previewDoc(id) {
 
 /* ---------------- délégation ---------------- */
 document.addEventListener('click', async (e) => {
+  /* Kiosque : les réglages ne s'ouvrent pas, même par un ancien bouton. */
+  if (kioskOn() && e.target.closest('[data-act="openSettings"]')) return;
+  /* Sortie protégée : trois appuis rapides sur le logo, puis le mot de passe. */
+  if (kioskOn() && e.target.closest('#shopLogo')) {
+    kioskTaps += 1;
+    clearTimeout(kioskTapTimer);
+    kioskTapTimer = setTimeout(() => { kioskTaps = 0; }, 1500);
+    if (kioskTaps >= 3) { kioskTaps = 0; kioskExitModal(); }
+  }
   const nav = e.target.closest('#nav button');
   if (nav) {
     if (nav.dataset.act === 'openSettings') { settingsModal(); return; }
@@ -2807,6 +2920,8 @@ document.addEventListener('click', async (e) => {
   const b = e.target.closest('[data-act]');
   if (!b) return;
   const act = b.dataset.act;
+  /* Kiosque : aucune suppression, même par un bouton resté à l'écran. */
+  if (kioskOn() && ['delDoc', 'delProduct', 'delClient', 'delSupplier', 'deleteSale'].includes(act)) return;
   if (act === 'sale') saleModal();
   if (act === 'pastSale') pastSaleModal();
   if (act === 'guide') guideModal();
@@ -3080,6 +3195,20 @@ document.addEventListener('click', async (e) => {
     else logPeriod = v;
     saveLogFilters();
     render();
+  }
+  if (act === 'smsDocRemind') {
+    const d = db.docs.find((x) => x.id === b.dataset.id);
+    if (!d) return;
+    const r = await api('/api/remind/sms', 'POST', { docId: d.id });
+    if (r.status === 503) { alert(T('smsNotReady')); return; }
+    if (!r.ok) { alert(r.status === 429 ? T('tooManyTries') : T('smsFail')); return; }
+    if (r.data && r.data.sent) {
+      d.remindedAt = todayISO();
+      d.u = Date.now();
+      logRemind({ docId: d.id, number: d.number, party: d.party || '', amount: amountOf(d), channel: (r.data && r.data.channel) || 'sms', to: d.clientPhone || '', ok: true });
+      saveDB(); render();
+      alert(T('smsSent'));
+    } else alert(T('smsFail'));
   }
   if (act === 'waDocRemind') {
     const d = db.docs.find((x) => x.id === b.dataset.id);
@@ -3521,6 +3650,8 @@ function settingsModal() {
     </select>
     <label style="display:flex;gap:10px;align-items:center;min-height:44px;cursor:pointer;margin-top:12px"><input type="checkbox" id="setDark" ${darkOn() ? 'checked' : ''} style="width:24px;height:24px"><span>${T('darkMode')}</span></label>
     <p class="hint">${T('darkHint')}</p>
+    <label style="display:flex;gap:10px;align-items:center;min-height:44px;cursor:pointer;margin-top:12px"><input type="checkbox" id="setKiosk" ${kioskOn() ? 'checked' : ''} style="width:24px;height:24px"><span>${T('kiosk')}</span></label>
+    <p class="hint">${T('kioskHint')}</p>
     <button class="btn out" data-act="shortcuts">${T('shortcutsBtn')}</button>
     </details>
     <details data-owner><summary>${T('secShop')}</summary>
@@ -3567,6 +3698,12 @@ function settingsModal() {
     <label>${T('autoRemindEvery')}</label><select id="setArEvery"><option value="jour" ${(db.settings.autoRemindEvery || 'jour') === 'jour' ? 'selected' : ''}>${T('everyDay')}</option><option value="semaine" ${db.settings.autoRemindEvery === 'semaine' ? 'selected' : ''}>${T('everyWeek')}</option></select>
     <label>${T('autoRemindWeekday')}</label><select id="setArWeekday">${[1, 2, 3, 4, 5, 6, 7].map((n) => `<option value="${n}" ${n === (Math.round(Number(db.settings.autoRemindWeekday)) || 1) ? 'selected' : ''}>${weekdayName(n)}</option>`).join('')}</select>
     <label>${T('autoRemindHour')}</label><select id="setArHour">${hoursList().map((h) => `<option value="${h}" ${h === autoHourOf(db.settings) ? 'selected' : ''}>${h}:00</option>`).join('')}</select>
+    <label style="display:flex;gap:10px;align-items:center;margin-top:12px"><input type="checkbox" id="setHoursAlert" ${db.settings.hoursAlert ? 'checked' : ''} style="width:auto"><span>${T('hoursAlert')}</span></label>
+    <p class="hint">${T('hoursAlertHint')}</p>
+    <label>${T('openHours')}</label>
+    <div class="row" style="padding:0"><select id="setOpenFrom" style="flex:1">${[...Array(24).keys()].map((h) => `<option value="${h}" ${h === (Number(db.settings.openFrom) || 0) ? 'selected' : ''}>${String(h).padStart(2, '0')}:00</option>`).join('')}</select><select id="setOpenTo" style="flex:1">${[...Array(24).keys()].map((h) => `<option value="${h}" ${h === (Number(db.settings.openTo) || 0) ? 'selected' : ''}>${String(h).padStart(2, '0')}:00</option>`).join('')}</select></div>
+    ${reminderReady() ? `<label style="display:flex;gap:10px;align-items:center;margin-top:12px"><input type="checkbox" id="setAutoSms" ${db.settings.autoSms ? 'checked' : ''} style="width:auto"><span>${T('autoSms')}</span></label>
+    <p class="hint">${T('autoSmsHint')}</p>` : ''}
     <p class="hint">${T('smsUnavailable')}</p>
     ${adsConfigured() ? `<label style="display:flex;gap:10px;align-items:center;margin-top:12px"><input type="checkbox" id="setAds" ${db.settings.ads ? 'checked' : ''} style="width:auto"><span>${T('ads')}</span></label>` : ''}
     </details>
@@ -3619,6 +3756,10 @@ function settingsModal() {
     <button class="btn out" id="setExport">${T('exportData')}</button>
     <button class="btn out" id="setImport">${T('importData')}</button>
     <button class="btn out" id="setHistory">${T('versions')}</button>
+    <button class="btn out" id="setExportAll">${T('exportAll')}</button>
+    <p class="hint">${T('exportAllHint')}</p>
+    <button class="btn out" id="setImportCsv">${T('importCsv')}</button>
+    <p class="hint">${T('importCsvHint')}</p>
     <p class="hint">${T('backupHint')}</p>
     <button class="btn out" id="setShare">${T('share')}</button>
     <button class="btn out" id="setInstall">${T('install')}</button>
@@ -3751,6 +3892,20 @@ function settingsModal() {
   };
   d.querySelector('#setExport').onclick = exportDB;
   d.querySelector('#setImport').onclick = importDB;
+  const exportAllBtn = d.querySelector('#setExportAll');
+  if (exportAllBtn) exportAllBtn.onclick = () => exportAllServer();
+  const importCsvBtn = d.querySelector('#setImportCsv');
+  if (importCsvBtn) importCsvBtn.onclick = () => importCsv();
+  /* Kiosque : on demande confirmation, puis la feuille se referme pour que
+     les réglages disparaissent tout de suite. */
+  const kioskCb = d.querySelector('#setKiosk');
+  if (kioskCb) kioskCb.onchange = () => {
+    if (kioskCb.checked && !confirm(T('kioskConfirm'))) { kioskCb.checked = false; return; }
+    setKiosk(kioskCb.checked);
+    d.remove();
+    render();
+    if (kioskCb.checked) startKioskWatch();
+  };
   const setCountry = d.querySelector('#setCountry');
   const setCur = d.querySelector('#setCur');
   setCountry.onchange = () => {
@@ -3825,6 +3980,11 @@ function settingsModal() {
     db.settings.vat = Math.max(0, Math.round(+d.querySelector('#setVat').value || 0));
     db.settings.remindDays = Math.min(365, Math.max(1, Math.round(+d.querySelector('#setRemindDays').value || 30)));
     db.settings.inactiveDays = Math.min(365, Math.max(7, Math.round(+d.querySelector('#setInactive').value || 30)));
+    db.settings.hoursAlert = !!d.querySelector('#setHoursAlert').checked;
+    db.settings.openFrom = Math.max(0, Math.min(23, Math.round(+d.querySelector('#setOpenFrom').value || 0)));
+    db.settings.openTo = Math.max(0, Math.min(23, Math.round(+d.querySelector('#setOpenTo').value || 0)));
+    const autoSmsCb = d.querySelector('#setAutoSms');
+    db.settings.autoSms = !!((SMS_ON || MAIL_ON) && autoSmsCb && autoSmsCb.checked);
     db.settings.logo = logoDraft;
     db.settings.legal = {
       name: d.querySelector('#lgName').value.trim(),
@@ -3948,6 +4108,153 @@ function importDB() {
         migrate(db);
         saveDB(); render();
       } catch { alert('Fichier illisible.'); }
+    };
+    r.readAsText(f);
+  };
+  input.click();
+}
+/* Export complet côté serveur : compte, équipe, toutes les tables et les
+   derniers événements de sécurité. Le fichier local reste disponible pour
+   travailler hors ligne ; celui-ci sert à archiver ou à migrer. */
+async function exportAllServer() {
+  const r = await api('/api/export/all');
+  if (!r.ok) { alert(r.status === 403 ? T('exportOwnerOnly') : T('exportFailed')); return; }
+  const blob = new Blob([JSON.stringify(r.data, null, 2)], { type: 'application/json' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = 'assistant-commercial-complet-' + todayISO() + '.json';
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+}
+/* ---------------- import CSV (articles et clients) ---------------- */
+/* Lecteur CSV simple : séparateur ; ou , deviné sur la première ligne, BOM
+   retiré, guillemets doublés, sauts de ligne Windows ou Unix. */
+function parseCsv(text) {
+  const clean = String(text || '').replace(/^\ufeff/, '');
+  const first = clean.split(/\r?\n/)[0] || '';
+  const delim = (first.match(/;/g) || []).length >= (first.match(/,/g) || []).length ? ';' : ',';
+  const rows = [];
+  let row = [];
+  let cell = '';
+  let quoted = false;
+  for (let i = 0; i < clean.length; i += 1) {
+    const c = clean[i];
+    if (quoted) {
+      if (c === '"') {
+        if (clean[i + 1] === '"') { cell += '"'; i += 1; } else quoted = false;
+      } else cell += c;
+    } else if (c === '"') quoted = true;
+    else if (c === delim) { row.push(cell); cell = ''; }
+    else if (c === '\n') { row.push(cell); rows.push(row); row = []; cell = ''; }
+    else if (c !== '\r') cell += c;
+  }
+  row.push(cell);
+  if (row.some((v) => String(v).trim())) rows.push(row);
+  return rows.filter((r) => r.some((v) => String(v).trim()));
+}
+const csvText = (v) => String(v == null ? '' : v).trim();
+const csvNum = (v) => {
+  const n = Number(String(v == null ? '' : v).replace(/[^\d.-]/g, ''));
+  return Number.isFinite(n) ? Math.round(n) : 0;
+};
+function csvPlan(text) {
+  const rows = parseCsv(text);
+  const out = { products: [], parties: [], total: Math.max(0, rows.length - 1) };
+  if (rows.length < 2) return out;
+  const head = rows[0].map((h) => String(h).toLowerCase().normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, ' ').trim());
+  const col = (...names) => {
+    for (const n of names) {
+      const i = head.findIndex((h) => h === n || h.includes(n));
+      if (i >= 0) return i;
+    }
+    return -1;
+  };
+  const iName = col('nom', 'name', 'article', 'libelle', 'designation', 'client', 'fournisseur');
+  const iSell = col('prix de vente', 'prix vente', 'vente', 'sell', 'prix');
+  const iBuy = col('prix d achat', 'prix achat', 'achat', 'buy');
+  const iQty = col('quantite', 'qty', 'stock', 'qte');
+  const iAlert = col('seuil', 'alert', 'alerte');
+  const iPhone = col('telephone', 'phone', 'tel', 'numero');
+  const iAddr = col('adresse', 'address');
+  const asProducts = iSell >= 0 || iBuy >= 0 || iQty >= 0;
+  const asParties = iPhone >= 0 || iAddr >= 0;
+  rows.slice(1).forEach((r) => {
+    const name = iName >= 0 ? csvText(r[iName]) : csvText(r[0]);
+    if (!name) return;
+    if (asProducts || !asParties) out.products.push({
+      name: name.slice(0, 80),
+      sell: iSell >= 0 ? Math.max(0, csvNum(r[iSell])) : 0,
+      buy: iBuy >= 0 ? Math.max(0, csvNum(r[iBuy])) : 0,
+      qty: iQty >= 0 ? Math.max(0, csvNum(r[iQty])) : 0,
+      alert: iAlert >= 0 ? Math.max(0, csvNum(r[iAlert])) : 3,
+      hasSell: iSell >= 0, hasBuy: iBuy >= 0, hasQty: iQty >= 0, hasAlert: iAlert >= 0,
+    });
+    if (asParties) out.parties.push({
+      name: name.slice(0, 80),
+      phone: iPhone >= 0 ? csvText(r[iPhone]).slice(0, 32) : '',
+      address: iAddr >= 0 ? csvText(r[iAddr]).slice(0, 120) : '',
+      hasPhone: iPhone >= 0, hasAddress: iAddr >= 0,
+    });
+  });
+  return out;
+}
+function applyCsvPlan(plan) {
+  const now = Date.now();
+  let products = 0;
+  let parties = 0;
+  plan.products.forEach((row) => {
+    const found = db.products.find((p) => String(p.name || '').toLowerCase() === row.name.toLowerCase());
+    if (found) {
+      if (row.hasSell) found.sell = row.sell;
+      if (row.hasBuy) found.buy = row.buy;
+      if (row.hasAlert) found.alert = row.alert;
+      if (row.hasQty) {
+        const delta = row.qty - qtyOf(found);
+        if (delta) db.moves.push({ id: uid(), pid: found.id, delta, u: now });
+      }
+      found.u = now;
+    } else {
+      const id = uid();
+      db.products.push({ id, name: row.name, buy: row.buy, sell: row.sell, alert: row.alert || 3, u: now });
+      db.moves.push({ id: 'mv-' + id, pid: id, delta: row.qty, u: now });
+    }
+    products += 1;
+  });
+  plan.parties.forEach((row) => {
+    const found = db.parties.find((p) => String(p.name || '').toLowerCase() === row.name.toLowerCase());
+    if (found) {
+      if (row.hasPhone && row.phone) found.phone = row.phone;
+      if (row.hasAddress && row.address) found.address = row.address;
+      found.u = now;
+    } else db.parties.push({ id: uid(), name: row.name, phone: row.phone, address: row.address, u: now });
+    parties += 1;
+  });
+  saveDB(); render();
+  alert(T('importCsvDone').replace('[p]', products).replace('[c]', parties));
+}
+function importCsv() {
+  const input = document.createElement('input');
+  input.type = 'file';
+  input.accept = '.csv,text/csv';
+  input.onchange = () => {
+    const f = input.files[0];
+    if (!f) return;
+    const r = new FileReader();
+    r.onload = () => {
+      const plan = csvPlan(String(r.result || ''));
+      if (!plan.products.length && !plan.parties.length) { alert(T('importCsvEmpty')); return; }
+      const m = modal(`<div class="sheetHead"><h2>${T('importCsv')}</h2><button class="sheetClose" data-close="1" aria-label="${esc(T('close'))}">✕</button></div>
+        <p class="hint">${T('importCsvPreview')}</p>
+        <div class="card">
+          <div class="row"><div class="t">${T('searchProducts')}</div><div class="right"><span class="tag">${plan.products.length}</span></div></div>
+          <div class="row"><div class="t">${T('searchClients')}</div><div class="right"><span class="tag">${plan.parties.length}</span></div></div>
+        </div>
+        ${plan.products.slice(0, 8).map((p) => `<div class="row"><div class="t">${esc(p.name)}</div><div class="s">${p.hasSell ? money(p.sell) : '—'}${p.hasQty ? ' · ' + T('left') + ' ' + p.qty : ''}</div></div>`).join('')}
+        <button class="btn" id="csvOk">${T('importCsvApply')}</button>
+        <button class="btn out" data-close="1">${T('cancel')}</button>`);
+      m.querySelectorAll('[data-close]').forEach((b) => { b.onclick = () => m.remove(); });
+      m.querySelector('#csvOk').onclick = () => { m.remove(); applyCsvPlan(plan); };
     };
     r.readAsText(f);
   };
@@ -4235,7 +4542,7 @@ function myPerms() {
   const p = me && me.perms;
   return { del: !p || p.del !== false, price: !p || p.price !== false };
 }
-const canDeleteItems = () => !isStaff() || myPerms().del;
+const canDeleteItems = () => !kioskOn() && (!isStaff() || myPerms().del);
 const canEditPrices = () => !isStaff() || myPerms().price;
 /* Journal d'activité : qui a vendu, dépensé, acheté ou modifié quoi. Il est
    fusionné entre les appareils et seul le patron le consulte. */
@@ -5085,9 +5392,12 @@ async function loadAppConfig() {
   const sm = String(r.data.supportMail || '').trim();
   SUPPORT.mail = /^[^\s@]+@[^\s@]+\.[a-z]{2,}$/i.test(sm) ? sm : '';
   SMS_ON = !!r.data.sms;
+  MAIL_ON = !!r.data.mail;
   OFFICIAL = /^https:\/\/[^\s]+$/i.test(String(r.data.officialUrl || '')) ? String(r.data.officialUrl).trim() : '';
   ADS.monetagTag = /^<script\b/i.test(String(r.data.adsMonetagTag || '')) ? String(r.data.adsMonetagTag).trim() : '';
-  if (!r.data.ads || !adsConfigured()) return;
+  /* Les boutons de relance dépendent de ces deux drapeaux : on redessine
+     l'écran pour qu'ils apparaissent dès que la configuration arrive. */
+  if (!r.data.ads || !adsConfigured()) { render(); return; }
   ADS.client = String(r.data.adsClient || '');
   ADS.top = String(r.data.adsTop || '');
   ADS.bottom = String(r.data.adsBottom || '');
@@ -5105,6 +5415,7 @@ if (!globalThis.__AC_TEST__) {
     rememberChannel();
     await bootAccount();
     loadAppConfig();
+    if (kioskOn()) startKioskWatch();
     if (resetToken) { resetModal(resetToken); return; }
     if (!localStorage.getItem(LANG_KEY)) { showLangGate(); return; }
     if (!me) { gateMode = db.shop ? 'login' : 'signup'; showAuthGate(); return; }

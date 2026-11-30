@@ -68,6 +68,12 @@ L'ancienne application n'y existe plus.
 | Mode sombre | Fait : case « Mode sombre » dans Confort d’affichage, sur l’appareil. Fonds, cartes, champs, étiquettes et boutons passent en sombre avec des contrastes lisibles ; les aperçus de documents restent blancs comme le papier |
 | Raccourcis clavier | Fait : sur ordinateur, hors champ de saisie — N nouvelle vente, D nouvelle dépense, P réimprime le dernier document, / ou Ctrl+K ouvre la recherche, ? affiche la liste. Échap ferme la fenêtre ouverte |
 | Recherche globale | Fait : bouton 🔍 dans l’en-tête (et Ctrl+K) ; cherche dès 2 lettres dans les clients (nom, téléphone, adresse), les articles et les documents (numéro, client, téléphone). Chaque résultat ouvre sa fiche ou son aperçu |
+| Export JSON complet (serveur) | Fait, testé en local : bouton dans Sauvegarde ; l’endpoint réserve l’export au patron et renvoie compte, équipe, toutes les tables et les 200 derniers événements de sécurité. Contrôles : 200 pour le patron, 401 anonyme |
+| Import CSV des articles et clients | Fait : fichier CSV (séparateur ; ou , BOM et guillemets gérés), en-têtes reconnus (nom, prix d’achat, prix de vente, quantité, seuil, téléphone, adresse), aperçu avant fusion. Les noms existants sont mis à jour, le stock passe par un mouvement, jamais par écrasement |
+| Mode kiosque vendeur | Fait, testé en local pour la sortie : réglage par appareil qui masque l’en-tête des réglages et bloque les suppressions ; déconnexion après 5 minutes sans activité ; sortie par trois appuis sur le logo avec le mot de passe du compte (401 mauvais mot de passe, 200 bon mot de passe, 403 origine étrangère) |
+| Alerte de vente hors horaires | Fait, testé en local : horaires d’ouverture réglables, carte « Ventes hors horaires » chez le patron, ligne au journal, et endpoint qui prévient le patron par SMS et/ou e-mail quand un fournisseur est branché (sans fournisseur : 200, envoi à faux) |
+| Relance d’une facture par SMS ou e-mail | Fait, testé en local pour les refus : bouton à côté de WhatsApp quand l’envoi est branché ; le serveur construit le texte depuis la facture enregistrée (ni numéro ni montant choisis par le navigateur), 20 relances par heure. Sans fournisseur : 503 ; anonyme : 401 |
+| Rappels automatiques par SMS ou e-mail | Fait : option séparée dans Relances, mêmes jours et heures que la liste WhatsApp, cinq factures au plus par déclenchement, e-mail en relais quand il n’y a pas de numéro |
 | Limites et sécurité | Fait, testé : 20 échecs de connexion par 15 minutes et par adresse, 20 inscriptions et 30 demandes de mot de passe par heure, en-têtes `x-frame-options`, `x-content-type-options`, `referrer-policy` et `permissions-policy` présents sur le site |
 | Icône d'état de synchronisation | Fait : « sauvegardé », « envoi… », « en attente », « hors ligne » |
 | Ventes et dépenses en deux gestes | Fait, moyens de paiement séparés |
@@ -470,6 +476,11 @@ et signale les échecs d'envoi SMS.
    seule la date d'ouverture l'est).
 7. Journal de sécurité exportable en CSV pour les litiges avec un vendeur :
    fait ; restent les alertes et un envoi périodique à l'administration.
+8. **Multi-boutique** (plusieurs points de vente pour un même compte, tableau
+   de bord consolidé) : non commencé. C'est une refonte du modèle de données
+   (l'état, les vendeurs et la sauvegarde sont aujourd'hui liés à un seul
+   propriétaire), à traiter comme un lot à part avec migration et isolement
+   vérifiés, pas comme un réglage.
 
 ## Dépôt GitHub
 
