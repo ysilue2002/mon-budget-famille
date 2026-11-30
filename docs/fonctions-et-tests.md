@@ -288,6 +288,13 @@ lignes par compte et oublié après quatre cents jours. Le bouton « Exporter le
 journal (CSV) » télécharge les lignes affichées (date, heure, action, détail,
 compte) dans un fichier lisible par Excel.
 
+Les **échecs d'envoi SMS** (crédit épuisé, fournisseur en panne, numéro refusé)
+laissent une ligne « sms » dans le **journal d'administration**, visible dans
+l'onglet Journal, avec les quatre derniers chiffres du numéro et le motif
+(« code de récupération », « vérification du numéro »). Un client qui ne reçoit
+pas son code parce que le fournisseur est tombé ne se découvre donc plus au
+téléphone : la ligne est là le jour même.
+
 « Déconnecter mes autres appareils » (Réglages → Mon compte) ferme toutes les
 sessions du compte sauf celle du téléphone utilisé : un appareil prêté ou une
 session copiée doit ressaisir le mot de passe, puis le code 2FA s'il est actif.
@@ -406,15 +413,20 @@ Corrigé lors du dernier contrôle :
 13. Verrouillage progressif d'un identifiant après des échecs de connexion
     (15 minutes, 1 heure, 24 heures), avec déblocage depuis l'administration.
 14. Onglet « Santé » dans l'administration : sessions ouvertes, identifiants
-    bloqués, taille des tables, date du dernier entretien, état de l'e-mail.
+    bloqués, taille des tables, date du dernier entretien, état de l'e-mail,
+    plus les **trente derniers jours** (connexions réussies par jour, taux
+    d'échec de connexion, plus grosse boutique) et un bouton **« Purger les
+    verrous expirés »** qui efface tout de suite verrous, blocages d'adresses,
+    défis et compteurs périmés, sans attendre l'entretien quotidien.
 15. Essai d'envoi d'e-mail depuis les Réglages : confirme la clé Resend et
     l'expéditeur sans attendre qu'un commerçant perde son mot de passe.
 
 Restes connus : la réinitialisation 2FA est un geste manuel de
-l'administration (pas d'auto-service après vérification) ; pas de liste de
-révocation d'IP ni de CAPTCHA ; l'e-mail et le SMS ne sont pas branchés en
-production, donc la récupération passe encore par l'assistance ; le journal de
-sécurité n'envoie pas encore d'alerte (il se consulte et s'exporte).
+l'administration (pas d'auto-service après vérification) ; l'e-mail et le SMS
+ne sont pas branchés en production, donc la récupération passe encore par
+l'assistance ; le journal de sécurité n'envoie encore ni alerte (nouvel
+appareil, codes 2FA refusés) ni résumé hebdomadaire : il se consulte, s'exporte
+et signale les échecs d'envoi SMS.
 
 ## Accès administrateur : retrouver ou changer le code
 
@@ -445,7 +457,8 @@ sécurité n'envoie pas encore d'alerte (il se consulte et s'exporte).
 2. Reprendre un nom de domaine propre.
 3. Envoyer les relances clients par SMS, pas seulement les codes.
 4. Suivre les **échecs d'envoi SMS** (fournisseur en panne, crédit épuisé) dans
-   une petite ligne du journal, pour ne pas le découvrir par un client bloqué.
+   une petite ligne du journal : fait — chaque échec apparaît dans le journal
+   d'administration, avec les quatre derniers chiffres du numéro.
 5. **Alerter** le patron (e-mail ou WhatsApp) quand une connexion vient d'un
    nouvel appareil, ou après trois codes 2FA refusés.
 6. Durcir encore les sessions : durée plus courte pour les comptes sensibles,

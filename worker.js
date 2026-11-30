@@ -282,6 +282,14 @@ async function sendSms(env, to, text) {
     return r.ok;
   } catch { return false; }
 }
+/* Un envoi SMS qui échoue — crédit épuisé, fournisseur en panne — laisse une
+   ligne dans le journal d'administration. Sinon on le découvre par un client
+   qui n'a jamais reçu son code. Seuls les quatre derniers chiffres servent de
+   repère : le numéro complet n'a rien à faire dans un journal. */
+async function noteSmsFail(env, to, why) {
+  const digits = digitsOf(to);
+  await adminLog(env, 'système', 'sms', digits ? '…' + digits.slice(-4) : null, `échec d'envoi · ${why}`);
+}
 async function sendResetSms(env, to, code) {
   if (!smsReady(env)) return false;
   return sendSms(env, to, `Assistant Commercial : votre code de réinitialisation est ${code}. Valable 30 minutes, à usage unique.`);
@@ -734,6 +742,15 @@ async function secLog(env, userId, action, detail = '') {
       env.DB.prepare('DELETE FROM security_log WHERE at < ?').bind(Date.now() - 400 * 86400000),
     ]);
   } catch { /* le journal ne fait jamais échouer une action */ }
+}
+
+/* Taux d'échec de connexion en pourcentage, une décimale : les échecs de mot
+   de passe et de code 2FA comparés aux connexions réussies. */
+function loginFailRate(ok, fail) {
+  const good = Math.max(0, Number(ok) || 0);
+  const bad = Math.max(0, Number(fail) || 0);
+  const total = good + bad;
+  return total ? Math.round((bad / total) * 1000) / 10 : 0;
 }
 
 /* Stripe : carte bancaire. Rien ne s'active ici sans les deux secrets ; sans
@@ -1654,6 +1671,7 @@ async function api(request, env, url, ctx) {
        un e-mail saisi à l'inscription mais ne le lisent pas. */
     const mailed = user.email ? await sendResetMail(env, user.email, code, await officialBase(env, url)) : false;
     const texted = user.phone ? await sendResetSms(env, user.phone, code) : false;
+    if (user.phone && smsOn && !texted) await noteSmsFail(env, user.phone, 'code de récupération');
     /* Les échecs d'envoi se voient dans le journal du serveur, pas dans la
        réponse : un fournisseur en panne ne doit pas devenir un indice. */
     if (!mailed && !texted) console.warn('forgot: aucun envoi', { mail: !!user.email, sms: !!user.phone });
@@ -1712,7 +1730,10 @@ async function api(request, env, url, ctx) {
       return json({ ok: true, wait: Math.ceil((60000 - (Date.now() - Number(last.created))) / 1000) });
     }
     const sent = await issuePhoneCode(env, account.id, account.phone);
-    if (!sent) return json({ error: 'send' }, 502);
+    if (!sent) {
+      await noteSmsFail(env, account.phone, 'vérification du numéro');
+      return json({ error: 'send' }, 502);
+    }
     return json({ ok: true });
   }
 
@@ -2390,6 +2411,26 @@ async function api(request, env, url, ctx) {
     return json({ ok: true, payments: pays, log: lines });
   }
 
+  /* Purge manuelle des verrous et compteurs périmés : l'entretien quotidien
+     s'en charge déjà, mais après une vague d'essais on veut l'écran Santé
+     propre tout de suite, sans attendre la prochaine requête. */
+  if (path === '/api/admin/purge-locks' && request.method === 'POST') {
+    const now = Date.now();
+    const clean = async (sql, ...args) => {
+      try {
+        const r = await env.DB.prepare(sql).bind(...args).run();
+        return Number((r.meta && r.meta.changes) || 0);
+      } catch { return 0; }
+    };
+    const locks = await clean('DELETE FROM login_locks WHERE until < ? OR last < ?', now, now - 7 * 86400000);
+    const bans = await clean('DELETE FROM ip_bans WHERE until < ?', now);
+    const challenges = await clean('DELETE FROM login_challenges WHERE expires < ?', now);
+    const throttle = await clean('DELETE FROM throttle WHERE reset < ?', now);
+    const total = locks + bans + challenges + throttle;
+    await adminLog(env, admin.email, 'purge-locks', null, `${total} ligne(s) · ${locks} verrou(s)`);
+    return json({ ok: true, locks, bans, challenges, throttle, total });
+  }
+
   /* État de santé de la base : ce que le tableau de bord ne montre pas —
      sessions ouvertes, identifiants bloqués, dernière purge, place prise.
      Lecture seule. Les identifiants bloqués s'affichent en clair pour que
@@ -2407,6 +2448,25 @@ async function api(request, env, url, ctx) {
     for (const table of tables) counts[table] = await one(`SELECT COUNT(*) AS n FROM ${table}`);
     const purgeRow = await env.DB.prepare("SELECT value FROM app_config WHERE key = 'purgeAt'").first().catch(() => null);
     const codeRow = await env.DB.prepare("SELECT value FROM app_config WHERE key = 'adminCodeRotatedAt'").first().catch(() => null);
+    /* Trente derniers jours : connexions réussies par jour, échecs de mot de
+       passe et de code 2FA, et la plus grosse boutique. Le journal de sécurité
+       garde cent lignes par compte : c'est un échantillon récent, honnête
+       pour une courbe, pas un compteur comptable. */
+    const DAY = 86400000;
+    const loginRows = await env.DB.prepare(
+      "SELECT date(at / 1000, 'unixepoch') AS day, COUNT(*) AS n FROM security_log WHERE action = 'login' AND at > ? GROUP BY day",
+    ).bind(now - 29 * DAY).all().catch(() => ({ results: [] }));
+    const byLoginDay = new Map();
+    for (let i = 29; i >= 0; i -= 1) byLoginDay.set(new Date(now - i * DAY).toISOString().slice(0, 10), 0);
+    for (const r of loginRows.results || []) {
+      const key = String(r.day || '');
+      if (byLoginDay.has(key)) byLoginDay.set(key, Number(r.n) || 0);
+    }
+    const ok30 = await one("SELECT COUNT(*) AS n FROM security_log WHERE action = 'login' AND at > ?", now - 30 * DAY);
+    const fail30 = await one("SELECT COUNT(*) AS n FROM security_log WHERE action IN ('login-fail','totp-fail') AND at > ?", now - 30 * DAY);
+    const bigRow = await env.DB.prepare(
+      "SELECT length(json) AS n, COALESCE(json_extract(json,'$.shop'), '') AS shop FROM state ORDER BY n DESC LIMIT 1",
+    ).first().catch(() => null);
     const lockRows = await env.DB.prepare('SELECT who, fails, until FROM login_locks WHERE until > ? ORDER BY until DESC LIMIT 10').bind(now).all().catch(() => ({ results: [] }));
     const banRows = await env.DB.prepare('SELECT ip, until, note, actor FROM ip_bans WHERE until > ? ORDER BY until DESC LIMIT 50').bind(now).all().catch(() => ({ results: [] }));
     return json({
@@ -2419,6 +2479,11 @@ async function api(request, env, url, ctx) {
       },
       locks: (lockRows.results || []).map((r) => ({ who: String(r.who || ''), fails: Number(r.fails) || 0, until: Number(r.until) || 0 })),
       bans: (banRows.results || []).map((r) => ({ ip: String(r.ip || ''), until: Number(r.until) || 0, note: r.note ? String(r.note) : '', actor: r.actor ? String(r.actor) : '' })),
+      /* Trente jours : une barre par jour, le taux d'échec et la plus grosse
+         boutique. */
+      logins: [...byLoginDay.entries()].map(([day, n]) => ({ day, n })),
+      loginStats: { ok: ok30, fail: fail30, rate: loginFailRate(ok30, fail30) },
+      biggest: { shop: String((bigRow && bigRow.shop) || ''), bytes: Number(bigRow && bigRow.n) || 0 },
       purgeAt: purgeRow ? Number(purgeRow.value) || 0 : 0,
       codeRotatedAt: codeRow ? Number(codeRow.value) || 0 : 0,
       mail: !!env.RESEND_API_KEY,

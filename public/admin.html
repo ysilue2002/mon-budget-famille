@@ -48,6 +48,8 @@
   .kpi { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 14px; }
   .kpi b { display: block; font-size: 28px; line-height: 1.1; color: var(--vert); font-variant-numeric: tabular-nums; }
   .kpi span { display: block; font-size: 14px; color: var(--muted); margin-top: 4px; }
+  .days { display: flex; align-items: flex-end; gap: 2px; height: 72px; margin: 8px 0 2px; }
+  .days span { flex: 1; background: var(--vert); border-radius: 3px 3px 0 0; min-height: 2px; opacity: .85; }
   .bar { display: grid; grid-template-columns: 1fr auto; gap: 6px 8px; align-items: center; padding: 7px 0; }
   .bar + .bar { border-top: 1px solid var(--line); }
   .bar .lab { font-size: 14px; }
@@ -266,6 +268,14 @@
         <p class="hint" id="healthMailState"></p>
       </div>
       <div class="card">
+        <h3>Trente derniers jours</h3>
+        <p class="hint" style="margin-top:0">Connexions réussies par jour, d’après le journal de sécurité (cent lignes gardées par compte). Survolez une barre pour la date et le nombre.</p>
+        <div class="days" id="healthDays"></div>
+        <p class="hint" id="healthDaysHint" style="margin-top:0"></p>
+        <p class="hint" id="healthRate"></p>
+        <p class="hint" id="healthBiggest"></p>
+      </div>
+      <div class="card">
         <h3>Adresses bloquées <span class="badge warn" id="ipBanCount">0</span></h3>
         <p class="hint" style="margin-top:0">Une adresse listée ici ne peut plus se connecter ni créer de compte jusqu’à sa date de fin. Les sessions déjà ouvertes restent valides : on ne coupe pas une caisse en pleine journée. Un blocage dure au plus 720 heures.</p>
         <div id="ipBanList"><p class="empty">—</p></div>
@@ -292,6 +302,8 @@
         <div id="healthTables"><p class="empty">—</p></div>
         <p class="hint" id="healthPurge"></p>
         <button class="btn" id="healthReload" type="button">Actualiser</button>
+        <button class="btn out" id="healthPurgeGo" type="button">Purger les verrous expirés</button>
+        <p class="hint" id="healthPurgeMsg"></p>
       </div>
     </section>
 
@@ -1134,11 +1146,13 @@
       if (!r.ok) throw new Error();
       const d = await r.json();
       const c = d.counts || {};
+      const biggest = d.biggest || {};
       cards.innerHTML = [
         [num(c.sessionsActive), 'sessions ouvertes'],
         [num(c.users), 'comptes'],
         [num((d.locks || []).length), 'identifiants bloqués'],
         [bytes(Number(c.stateBytes) + Number(c.historyBytes)), 'données des boutiques'],
+        [bytes(Number(biggest.bytes) || 0), 'plus grosse boutique'],
       ].map(([v, l]) => `<div class="kpi"><b>${v}</b><span>${l}</span></div>`).join('');
       const list = d.locks || [];
       document.getElementById('healthLocksCount').textContent = num(list.length);
@@ -1153,6 +1167,22 @@
       ];
       const max = Math.max(1, ...rows.map(([, n]) => Number(n) || 0));
       tables.innerHTML = rows.map(([label, n]) => bar(label, n, max)).join('');
+      /* Courbe des connexions : une barre par jour, hauteur relative au jour
+         le plus chargé. La date et le nombre restent lisibles en infobulle. */
+      const days = d.logins || [];
+      const peak = Math.max(1, ...days.map((x) => Number(x.n) || 0));
+      document.getElementById('healthDays').innerHTML = days
+        .map((x) => `<span title="${esc(x.day)} · ${num(x.n)}" style="height:${Math.max(2, Math.round(((Number(x.n) || 0) / peak) * 100))}%"></span>`)
+        .join('');
+      document.getElementById('healthDaysHint').textContent = days.length
+        ? `${days[0].day} → ${days[days.length - 1].day} · jour le plus chargé : ${num(peak)} connexion(s).`
+        : '';
+      const st = d.loginStats || {};
+      const rate = Number(st.rate) || 0;
+      document.getElementById('healthRate').textContent = `Taux d’échec de connexion : ${String(rate).replace('.', ',')} % (${num(st.fail)} échec(s) de mot de passe ou de code 2FA sur ${num((Number(st.ok) || 0) + (Number(st.fail) || 0))} tentative(s)).`;
+      document.getElementById('healthBiggest').textContent = Number(biggest.bytes)
+        ? `Plus grosse boutique : ${biggest.shop || 'sans nom'} · ${bytes(Number(biggest.bytes))}.`
+        : 'Aucune boutique enregistrée.';
       const codeAt = Number(d.codeRotatedAt) || 0;
       document.getElementById('adminCodeState').textContent = codeAt
         ? `Dernier changement le ${when(codeAt)}. L’ancien code ne marche plus.`
@@ -1194,6 +1224,32 @@
     }
   }
   document.getElementById('healthReload').onclick = loadHealth;
+
+  /* Purge manuelle : même travail que l'entretien quotidien, déclenché tout
+     de suite après une vague d'essais ratés. */
+  document.getElementById('healthPurgeGo').addEventListener('click', async () => {
+    const btn = document.getElementById('healthPurgeGo');
+    const msg = document.getElementById('healthPurgeMsg');
+    btn.disabled = true;
+    msg.className = 'hint';
+    msg.textContent = 'Purge…';
+    try {
+      const r = await fetch('/api/admin/purge-locks', {
+        method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json' }, body: '{}',
+      });
+      if (r.status === 401) { showLogin('Votre session a expiré. Entrez le code à nouveau.'); return; }
+      if (!r.ok) throw new Error();
+      const d = await r.json().catch(() => ({}));
+      msg.className = 'hint ok';
+      msg.textContent = Number(d.total)
+        ? `${num(d.total)} ligne(s) périmée(s) effacée(s), dont ${num(d.locks)} verrou(s).`
+        : 'Rien à purger : aucun verrou ni compteur périmé.';
+      await loadHealth();
+    } catch {
+      msg.className = 'hint err';
+      msg.textContent = 'Purge impossible. Réessayez.';
+    } finally { btn.disabled = false; }
+  });
 
   document.getElementById('ipBanAdd').addEventListener('click', async () => {
     const btn = document.getElementById('ipBanAdd');
