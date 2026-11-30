@@ -73,6 +73,44 @@ body.bigText .hint{font-size:17px}
 body.bigText input,body.bigText select,body.bigText textarea{font-size:20px}
 body.bigText nav button{font-size:18px}
 body.bigText nav button.wide{font-size:13px}
+/* Troisième niveau de taille, pour les écrans lus de loin. */
+body.hugeText{font-size:24px}
+body.hugeText h2{font-size:24px}
+body.hugeText .btn{font-size:25px;padding:20px}
+body.hugeText .btn.small{font-size:19px;min-height:50px}
+body.hugeText .hint{font-size:19px}
+body.hugeText label{font-size:16px}
+body.hugeText input,body.hugeText select,body.hugeText textarea{font-size:22px}
+body.hugeText nav button{font-size:19px}
+body.hugeText nav button.wide{font-size:15px}
+body.hugeText .row .s{font-size:15px}
+body.hugeText .kpi b{font-size:27px}
+/* Mode sombre : les mêmes repères de couleur, avec des contrastes vérifiés.
+   Les aperçus de documents restent blancs comme le papier imprimé. */
+body.dark{--creme:#0f1812;--encre:#e9f2ec;--gris:#a9bbad;--menthe:#1b3324;--rouge:#f87171}
+body.dark header{background:#0b2416}
+body.dark .card,body.dark .kpi,body.dark nav,body.dark .modal .sheet,body.dark .sheetHead,body.dark .sheetFoot,body.dark .cookieBar,body.dark .adsTop,body.dark .adsBottom,body.dark .qrbox,body.dark .refCode,body.dark .seg button{background:#16241b}
+body.dark .card,body.dark .kpi,body.dark nav{border-color:#2b4133}
+body.dark .card h3,body.dark .kpi b,body.dark .gate h1,body.dark .legal h2,body.dark .legal h3,body.dark .btn.out,body.dark .btn.small.out,body.dark .seg button{color:#8fe0aa}
+body.dark .btn.out,body.dark .btn.small.out,body.dark .seg button{border-color:#3f9a63}
+body.dark .btn{background:#1c6b3e}
+body.dark .btn.small{background:#1c6b3e}
+body.dark input,body.dark select,body.dark textarea{background:#0d1710;color:var(--encre);border-color:#33493a}
+body.dark .row{border-bottom-color:#22352a}
+body.dark .sheetHead,body.dark .sheetFoot{border-color:#22352a}
+body.dark .sheet details{border-color:#2b4133}
+body.dark .sheetClose{background:#22362a;color:#c9f0d8}
+body.dark .tag{background:#1b3324;color:#a9e0be}
+body.dark .tag.warn{background:#43350f;color:#fcd97a}
+body.dark .tag.bad{background:#431a1a;color:#fca5a5}
+body.dark .tag.ok{background:#153a23;color:#86efac}
+body.dark .warnCard{background:#3a2f10;border-color:#8a6a1c}
+body.dark .warnCard b,body.dark .warnCard .hint{color:#fcd97a}
+body.dark .swUpdate{background:#1c6b3e}
+body.dark nav button.on{color:#8fe0aa}
+body.dark .gate{background:#0c1510}
+body.dark .docPreview{background:#fff;color:#000}
+@media print{body.dark{background:#fff;color:#000}}
 nav button{background:none;color:var(--gris);padding:8px 2px 10px;font-size:16px;font-weight:700;display:flex;flex-direction:column;gap:2px;align-items:center;justify-content:flex-start;min-height:64px}
 nav button .ic{font-size:24px;line-height:1;flex:0 0 auto}
 /* Deux lignes réservées : un nom long ne décale pas les autres onglets. */

@@ -352,9 +352,39 @@ function applyLang() {
   document.title = T('app');
 }
 const BIG_KEY = 'ac_bigtext';
-const bigTextOn = () => { try { return localStorage.getItem(BIG_KEY) === '1'; } catch { return false; } };
+const FONT_KEY = 'ac_fontsize';
+const DARK_KEY = 'ac_dark';
+/* Taille de texte : trois niveaux choisis par la personne, sur cet appareil.
+   L'ancien réglage « texte plus gros » reste lu pour ne pas le perdre. */
+const FONT_SIZES = ['n', 'l', 'xl'];
+function fontScale() {
+  try {
+    const v = localStorage.getItem(FONT_KEY);
+    if (FONT_SIZES.includes(v)) return v;
+    return localStorage.getItem(BIG_KEY) === '1' ? 'l' : 'n';
+  } catch { return 'n'; }
+}
+const bigTextOn = () => fontScale() !== 'n';
+function setFontScale(v) {
+  const size = FONT_SIZES.includes(v) ? v : 'n';
+  try {
+    localStorage.setItem(FONT_KEY, size);
+    localStorage.setItem(BIG_KEY, size === 'n' ? '0' : '1');
+  } catch {}
+  applyBigText();
+}
+const darkOn = () => { try { return localStorage.getItem(DARK_KEY) === '1'; } catch { return false; } };
+function applyTheme() {
+  const on = darkOn();
+  document.body.classList.toggle('dark', on);
+  const meta = document.querySelector('meta[name="theme-color"]');
+  if (meta) meta.setAttribute('content', on ? '#0b2416' : '#14532d');
+}
 function applyBigText() {
-  document.body.classList.toggle('bigText', bigTextOn());
+  const s = fontScale();
+  document.body.classList.toggle('bigText', s !== 'n');
+  document.body.classList.toggle('hugeText', s === 'xl');
+  applyTheme();
 }
 function render() {
   applyLang();
@@ -1358,6 +1388,76 @@ function modal(html) {
   linkLabels(d);
   return d;
 }
+/* Recherche globale : clients, articles et documents, depuis l'en-tête ou
+   Ctrl+K. Les résultats ouvrent la fiche existante, sans nouvelle page. */
+function searchModal() {
+  const m = modal(`<div class="sheetHead"><h2>${T('searchTitle')}</h2><button class="sheetClose" id="searchNo" aria-label="${esc(T('close'))}">✕</button></div>
+    <input id="searchIn" type="search" autocomplete="off" placeholder="${esc(T('searchPlaceholder'))}">
+    <p class="hint">${T('searchHint')}</p>
+    <div id="searchRes"></div>`);
+  const input = m.querySelector('#searchIn');
+  const out = m.querySelector('#searchRes');
+  m.querySelector('#searchNo').onclick = () => m.remove();
+  const norm = (s) => String(s == null ? '' : s).toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+  const paint = () => {
+    const q = norm(input.value).trim();
+    if (q.length < 2) { out.innerHTML = `<p class="empty">${T('searchHint')}</p>`; return; }
+    const has = (...vals) => vals.some((v) => norm(v).includes(q));
+    const clients = db.parties.filter((p) => has(p.name, p.phone, p.address)).slice(0, 6);
+    const products = db.products.filter((p) => has(p.name)).slice(0, 6);
+    const docs = (db.docs || []).filter((d) => has(d.number, d.party, d.clientPhone)).slice(0, 6);
+    const block = (title, rows) => (rows.length
+      ? `<div class="card"><h3>${title}</h3>${rows.join('')}</div>` : '');
+    const parts = [
+      block(T('searchClients'), clients.map((p) => `<div class="row"><div><div class="t">${esc(p.name)}</div><div class="s">${[p.phone, p.address].filter(Boolean).map(esc).join(' · ') || '—'}</div></div><div class="right"><button class="btn small" data-act="clientDetail" data-id="${esc(p.id)}">${T('detail')}</button></div></div>`)),
+      block(T('searchProducts'), products.map((p) => `<div class="row"><div><div class="t">${esc(p.name)}</div><div class="s">${money(p.sell)} · ${T('left')} ${qtyOf(p)}</div></div><div class="right"><button class="btn small out" data-act="editProduct" data-id="${esc(p.id)}">${T('edit')}</button></div></div>`)),
+      block(T('searchDocs'), docs.map((d) => `<div class="row"><div><div class="t">${esc(d.number)} · ${esc(d.party || '—')}</div><div class="s">${d.kind === 'DEV' ? T('quote') : T('invoice')} · ${dayFR(d.date)} · ${money(amountOf(d))}</div></div><div class="right"><button class="btn small out" data-act="print" data-id="${esc(d.id)}">${T('preview')}</button></div></div>`)),
+    ].filter(Boolean);
+    out.innerHTML = parts.length ? parts.join('') : `<p class="empty">${T('searchNoResult')}</p>`;
+  };
+  input.addEventListener('input', paint);
+  paint();
+  setTimeout(() => input.focus(), 30);
+  /* Un résultat ouvre sa fiche : la recherche se referme derrière lui. */
+  m.addEventListener('click', (ev) => { if (ev.target.closest('[data-act]')) m.remove(); });
+}
+function shortcutsModal() {
+  const m = modal(`<div class="sheetHead"><h2>${T('shortcutsTitle')}</h2><button class="sheetClose" data-close="1" aria-label="${esc(T('close'))}">✕</button></div>
+    <p class="hint">${T('shortcutsHint')}</p>
+    <div class="card">${[['N', 'scSale'], ['D', 'scExpense'], ['P', 'scPrint'], ['/ · Ctrl+K', 'scSearch'], ['?', 'scHelp']].map(([k, l]) => `<div class="row"><div class="t">${T(l)}</div><div class="right"><span class="tag">${esc(k)}</span></div></div>`).join('')}</div>
+    <button class="btn out" data-close="1">${T('close')}</button>`);
+  m.querySelectorAll('[data-close]').forEach((b) => { b.onclick = () => m.remove(); });
+}
+/* Raccourcis d'ordinateur : jamais dans un champ de saisie, jamais sous une
+   fenêtre ouverte, jamais avec une touche de commande (sauf Ctrl/⌘+K). */
+document.addEventListener('keydown', (ev) => {
+  const key = String(ev.key || '').toLowerCase();
+  if ((ev.ctrlKey || ev.metaKey) && !ev.altKey && key === 'k') {
+    ev.preventDefault();
+    if (!document.querySelector('.modal')) searchModal();
+    return;
+  }
+  if (key === 'escape') {
+    const open = document.querySelectorAll('.modal');
+    if (open.length) open[open.length - 1].remove();
+    return;
+  }
+  if (ev.ctrlKey || ev.metaKey || ev.altKey) return;
+  const target = ev.target;
+  if (target && target.closest && target.closest('input,textarea,select,[contenteditable="true"]')) return;
+  if (document.querySelector('.modal') || document.getElementById('gate')) return;
+  if (!document.getElementById('app')) return;
+  if (key === 'n') { ev.preventDefault(); saleModal(); }
+  if (key === 'd') { if (isStaff()) return; ev.preventDefault(); expenseModal(); }
+  if (key === 'p') {
+    ev.preventDefault();
+    const area = document.getElementById('printArea');
+    if (!area || !area.innerHTML.trim()) { alert(T('printNothing')); return; }
+    printAreaNow();
+  }
+  if (key === '/') { ev.preventDefault(); searchModal(); }
+  if (key === '?') { ev.preventDefault(); shortcutsModal(); }
+});
 function payDebtModal(id) {
   const d = db.debts.find((x) => x.id === id);
   if (!d) return;
@@ -2922,6 +3022,8 @@ document.addEventListener('click', async (e) => {
   if (act === 'factureToSale') factureSaleModal(b.dataset.id);
   if (act === 'report') { if (!isPremium()) { alert(T('premiumReport')); return; } reportModal(); }
   if (act === 'journal') journalModal();
+  if (act === 'search') searchModal();
+  if (act === 'shortcuts') shortcutsModal();
   if (act === 'print') previewDoc(b.dataset.id);
   if (act === 'waPdf') shareDocPDF(b.dataset.id);
   if (act === 'waSale') waSale(b.dataset.id);
@@ -3410,6 +3512,17 @@ function settingsModal() {
     </div>
     <label>${T('language')}</label>
     <select id="setLang">${LANGS.map((l) => `<option value="${l.id}" ${l.id === lang() ? 'selected' : ''}>${l.id === 'ar' ? 'العربية' : l.id === 'en' ? 'English' : 'Français'}</option>`).join('')}</select>
+    <details><summary>${T('secComfort')}</summary>
+    <label>${T('fontSize')}</label>
+    <select id="setFontSize">
+      <option value="n" ${fontScale() === 'n' ? 'selected' : ''}>${T('fontSizeNormal')}</option>
+      <option value="l" ${fontScale() === 'l' ? 'selected' : ''}>${T('fontSizeBig')}</option>
+      <option value="xl" ${fontScale() === 'xl' ? 'selected' : ''}>${T('fontSizeHuge')}</option>
+    </select>
+    <label style="display:flex;gap:10px;align-items:center;min-height:44px;cursor:pointer;margin-top:12px"><input type="checkbox" id="setDark" ${darkOn() ? 'checked' : ''} style="width:24px;height:24px"><span>${T('darkMode')}</span></label>
+    <p class="hint">${T('darkHint')}</p>
+    <button class="btn out" data-act="shortcuts">${T('shortcutsBtn')}</button>
+    </details>
     <details data-owner><summary>${T('secShop')}</summary>
     <label>${T('shopName')}</label><input id="setShop" value="${esc(db.shop)}">
     <label>${T('companyForm')}</label><select id="setForm">${formOptions(db.settings.companyForm || '')}</select>
@@ -3468,7 +3581,6 @@ function settingsModal() {
     <div id="teamBox"><p class="hint">…</p></div>
     </details>
     ${accountHidden() ? '' : `<details><summary>${T('secAccount')}</summary>
-    <label style="display:flex;gap:10px;align-items:center;min-height:44px;cursor:pointer"><input type="checkbox" id="setBigText" ${bigTextOn() ? 'checked' : ''} style="width:24px;height:24px"><span>${T('bigText')}</span></label>
     ${me ? `<label style="display:flex;gap:10px;align-items:center;min-height:44px;cursor:pointer"><input type="checkbox" id="setGuarded" ${me.guarded ? 'checked' : ''} style="width:24px;height:24px"><span>${T('guarded')}</span></label>
     <p class="hint">${T('guardedHint')}</p>` : ''}
     ${accountHTML()}
@@ -3655,7 +3767,15 @@ function settingsModal() {
   };
   d.querySelector('#logoDel').onclick = () => { logoDraft = ''; logoPrev.innerHTML = ''; };
   d.querySelector('#setInvRemReset').onclick = () => { d.querySelector('#setInvRem').value = INV_REMIND[lang()] || INV_REMIND.fr; };
-  /* Taille de texte : réglage de l'appareil, ouvert aussi aux vendeurs. */
+  /* Taille de texte et mode sombre : réglages de l'appareil, ouverts aussi
+     aux vendeurs. Ils s'appliquent tout de suite, sans valider la feuille. */
+  const fontSel = d.querySelector('#setFontSize');
+  if (fontSel) fontSel.onchange = () => setFontScale(fontSel.value);
+  const darkCb = d.querySelector('#setDark');
+  if (darkCb) darkCb.onchange = () => {
+    try { localStorage.setItem(DARK_KEY, darkCb.checked ? '1' : '0'); } catch {}
+    applyTheme();
+  };
   /* Compte protégé : la fenêtre de session passe de trente à sept jours.
      L'état est relu du serveur à la prochaine ouverture de session. */
   const guardedCb = d.querySelector('#setGuarded');
@@ -3667,11 +3787,6 @@ function settingsModal() {
     if (!r.ok) { guardedCb.checked = !on; alert(T('syncPending')); return; }
     if (me) { me.guarded = on; rememberMe(me); }
     alert(on ? T('guardedOn') : T('guardedOff'));
-  };
-  const bigCb = d.querySelector('#setBigText');
-  if (bigCb) bigCb.onchange = () => {
-    try { localStorage.setItem(BIG_KEY, bigCb.checked ? '1' : '0'); } catch {}
-    applyBigText();
   };
   d.querySelector('#setOk').onclick = async () => {
     db.shop = d.querySelector('#setShop').value.trim();

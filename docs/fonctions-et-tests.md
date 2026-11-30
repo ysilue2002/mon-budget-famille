@@ -64,6 +64,10 @@ L'ancienne application n'y existe plus.
 | Mode de paiement d'un achat | Fait, testé : mention automatique « Comptant », « Partiellement payé » ou « À crédit » selon le montant déjà payé, dans la liste des achats, la fiche fournisseur et la feuille imprimée |
 | Livraison des ventes | Fait, testé : case « Marchandise livrée » à l'enregistrement d'une vente (cochée par défaut). Une vente non livrée porte la mention « Non livré » dans la liste du jour et l'historique, avec un bouton « Marquer livré » |
 | E-mail du client | Champ « E-mail du client » conservé sur le devis et affiché sur le document. L'envoi du PDF par e-mail est retiré : le document part par WhatsApp, et l'e-mail ne sert plus qu'à la récupération du mot de passe |
+| Taille du texte réglable | Fait : Réglages → Confort d’affichage propose Normale, Grande et Très grande (trois niveaux au-delà du simple « texte plus gros »). Le choix reste sur l’appareil et s’applique immédiatement ; l’ancien réglage est conservé |
+| Mode sombre | Fait : case « Mode sombre » dans Confort d’affichage, sur l’appareil. Fonds, cartes, champs, étiquettes et boutons passent en sombre avec des contrastes lisibles ; les aperçus de documents restent blancs comme le papier |
+| Raccourcis clavier | Fait : sur ordinateur, hors champ de saisie — N nouvelle vente, D nouvelle dépense, P réimprime le dernier document, / ou Ctrl+K ouvre la recherche, ? affiche la liste. Échap ferme la fenêtre ouverte |
+| Recherche globale | Fait : bouton 🔍 dans l’en-tête (et Ctrl+K) ; cherche dès 2 lettres dans les clients (nom, téléphone, adresse), les articles et les documents (numéro, client, téléphone). Chaque résultat ouvre sa fiche ou son aperçu |
 | Limites et sécurité | Fait, testé : 20 échecs de connexion par 15 minutes et par adresse, 20 inscriptions et 30 demandes de mot de passe par heure, en-têtes `x-frame-options`, `x-content-type-options`, `referrer-policy` et `permissions-policy` présents sur le site |
 | Icône d'état de synchronisation | Fait : « sauvegardé », « envoi… », « en attente », « hors ligne » |
 | Ventes et dépenses en deux gestes | Fait, moyens de paiement séparés |
