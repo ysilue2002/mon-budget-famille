@@ -266,6 +266,19 @@
         <p class="hint" id="healthMailState"></p>
       </div>
       <div class="card">
+        <h3>Adresses bloquées <span class="badge warn" id="ipBanCount">0</span></h3>
+        <p class="hint" style="margin-top:0">Une adresse listée ici ne peut plus se connecter ni créer de compte jusqu’à sa date de fin. Les sessions déjà ouvertes restent valides : on ne coupe pas une caisse en pleine journée. Un blocage dure au plus 720 heures.</p>
+        <div id="ipBanList"><p class="empty">—</p></div>
+        <label for="ipBanAddr">Adresse IP</label>
+        <input id="ipBanAddr" type="text" inputmode="text" placeholder="41.66.12.34" autocomplete="off" spellcheck="false">
+        <label for="ipBanHours">Durée (heures)</label>
+        <input id="ipBanHours" type="number" inputmode="numeric" min="1" max="720" value="24">
+        <label for="ipBanNote">Motif (facultatif)</label>
+        <input id="ipBanNote" type="text" maxlength="120" placeholder="Tentatives répétées">
+        <button class="btn" id="ipBanAdd" type="button">Bloquer cette adresse</button>
+        <p class="hint" id="ipBanMsg"></p>
+      </div>
+      <div class="card">
         <h3>Code d’administration</h3>
         <p class="hint" id="adminCodeState" style="margin-top:0">—</p>
         <button class="btn" id="adminCodeRotate" type="button">Changer le code d’administration</button>
@@ -1148,6 +1161,7 @@
       document.getElementById('healthPurge').textContent = purge
         ? `Dernier entretien le ${when(purge)}. Les sessions expirent au plus tard ${num(d.sessionMaxDays)} jours après leur ouverture.`
         : `Entretien pas encore passé : il se lance à la prochaine requête de l’application. Sessions fermées au plus tard ${num(d.sessionMaxDays)} jours après leur ouverture.`;
+      await loadIpBans();
       mailState.className = d.mail ? 'hint ok' : 'hint';
       mailState.textContent = d.mail
         ? `E-mail actif${d.mailFrom ? ' · expéditeur ' + d.mailFrom : ' · expéditeur par défaut'}. Faites un essai depuis Réglages.`
@@ -1160,7 +1174,77 @@
       mailState.textContent = 'Lecture impossible. Réessayez dans un instant.';
     }
   }
+  /* Liste noire d'adresses : lecture, ajout et levée. Chaque ligne porte sa
+     date de fin, pour qu'un blocage ne devienne jamais permanent par oubli. */
+  async function loadIpBans() {
+    const box = document.getElementById('ipBanList');
+    const count = document.getElementById('ipBanCount');
+    try {
+      const r = await fetch('/api/admin/ip-bans', { cache: 'no-store', credentials: 'same-origin' });
+      if (r.status === 401) { showLogin('Votre session a expiré. Entrez le code à nouveau.'); return; }
+      if (!r.ok) throw new Error();
+      const d = await r.json();
+      const list = d.bans || [];
+      if (count) count.textContent = String(list.length);
+      box.innerHTML = list.length
+        ? list.map((b) => `<div class="code"><div><b>${esc(b.ip)}</b><div class="hint" style="margin:0">${esc(b.note || 'sans motif')}${b.actor ? ' · ' + esc(b.actor) : ''}</div></div><div style="display:flex;gap:8px;align-items:center"><div class="hint" style="margin:0">jusqu’à ${when(b.until)}</div><button class="btn small" type="button" data-unban="${esc(b.ip)}">Lever</button></div></div>`).join('')
+        : '<p class="empty">Aucune adresse bloquée.</p>';
+    } catch {
+      box.innerHTML = '<p class="empty">—</p>';
+    }
+  }
   document.getElementById('healthReload').onclick = loadHealth;
+
+  document.getElementById('ipBanAdd').addEventListener('click', async () => {
+    const btn = document.getElementById('ipBanAdd');
+    const msg = document.getElementById('ipBanMsg');
+    const ip = document.getElementById('ipBanAddr').value.trim();
+    const hours = Number(document.getElementById('ipBanHours').value) || 24;
+    const note = document.getElementById('ipBanNote').value.trim();
+    msg.className = 'hint';
+    if (!ip) { msg.className = 'hint err'; msg.textContent = 'Entrez une adresse IP.'; return; }
+    if (!confirm(`Refuser les connexions depuis ${ip} pendant ${hours} heure(s) ?`)) return;
+    btn.disabled = true;
+    msg.textContent = 'Enregistrement…';
+    try {
+      const r = await fetch('/api/admin/ip-bans', {
+        method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ ip, hours, note }),
+      });
+      if (r.status === 401) { showLogin('Votre session a expiré. Entrez le code à nouveau.'); return; }
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error();
+      msg.className = 'hint ok';
+      msg.textContent = `Adresse bloquée jusqu’au ${when(d.until)}.`;
+      document.getElementById('ipBanAddr').value = '';
+      document.getElementById('ipBanNote').value = '';
+      await loadIpBans();
+    } catch {
+      msg.className = 'hint err';
+      msg.textContent = 'Adresse refusée ou non enregistrée. Vérifiez-la et réessayez.';
+    } finally { btn.disabled = false; }
+  });
+
+  document.getElementById('ipBanList').addEventListener('click', async (e) => {
+    const btn = e.target.closest('button[data-unban]');
+    if (!btn) return;
+    const ip = btn.dataset.unban;
+    if (!confirm(`Autoriser de nouveau les connexions depuis ${ip} ?`)) return;
+    btn.disabled = true;
+    try {
+      const r = await fetch('/api/admin/ip-bans', {
+        method: 'DELETE', credentials: 'same-origin', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ ip }),
+      });
+      if (r.status === 401) { showLogin('Votre session a expiré. Entrez le code à nouveau.'); return; }
+      if (!r.ok) throw new Error();
+      toast('Blocage levé.');
+      await loadIpBans();
+    } catch {
+      btn.disabled = false;
+      toast('Levée impossible. Réessayez.');
+    }
+  });
 
   /* Rotation du code commun : le nouveau s'affiche une seule fois ici. */
   document.getElementById('adminCodeRotate').addEventListener('click', async () => {

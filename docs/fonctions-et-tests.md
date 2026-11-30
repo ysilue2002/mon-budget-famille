@@ -312,6 +312,18 @@ jours** à partir de son ouverture : même utilisée tous les jours, elle est
 fermée au bout de trois mois et le mot de passe doit être ressaisi. Un
 téléphone perdu cesse donc d'être une porte ouverte.
 
+Chaque ligne d'« Appareils connectés » affiche aussi la **dernière activité**.
+Elle n'est pas stockée à part : chaque usage repousse l'expiration de la
+fenêtre entière, donc « fermeture prévue moins la fenêtre » la donne à l'heure
+près, sans une écriture de plus par requête.
+
+L'option **« Compte protégé »** (Réglages → Mon compte, `POST
+/api/account/guarded`) ramène cette fenêtre glissante de trente à **sept
+jours** : un téléphone prêté ou un poste partagé se déconnecte seul après une
+semaine sans usage, sans gêner le commerçant qui ouvre l'application chaque
+jour. Le choix est tracé dans le journal de sécurité (`guarded-on`,
+`guarded-off`).
+
 ## Sécurité
 
 Ce qui protège déjà l'application :
@@ -338,6 +350,14 @@ Ce qui protège déjà l'application :
   d'administration comparé par empreinte, second facteur TOTP facultatif avec
   anti-rejeu, huit codes de secours à usage unique, verrou après 8 essais par
   e-mail et 20 par adresse.
+- **Liste noire d'adresses** : l'administration (onglet Santé) refuse les
+  connexions et les inscriptions venues d'une adresse listée, avec une durée
+  de 1 à 720 heures. Les sessions déjà ouvertes restent valides ; l'adresse
+  est purgée d'elle-même à sa date de fin (`DELETE FROM ip_bans WHERE until < now`).
+- **Défi anti-robot** : après cinq échecs depuis la même adresse, la connexion
+  demande une petite addition (`GET /api/login/challenge`, valable dix minutes
+  et à usage unique) avant de réessayer. Un échec de défi ne verrouille pas le
+  compte visé, pour qu'on ne ferme pas la boutique d'un autre par plaisanterie.
 - **Limitation** : connexion (10 essais/15 min par identifiant et par IP, 100
   par IP), inscription (20/h/IP), mot de passe oublié (10/h/IP), vérification
   du numéro (5/h/compte), changement de mot de passe et ajout d'e-mail (10/h),

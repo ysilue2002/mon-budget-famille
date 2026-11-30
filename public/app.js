@@ -3144,6 +3144,7 @@ const SEC_ACTIONS = {
   'totp-fail': 'secActTotpFail', 'totp-on': 'secActTotpOn', 'totp-off': 'secActTotpOff',
   'totp-reset': 'secActTotpReset', password: 'secActPassword', email: 'secActEmail',
   reset: 'secActReset', 'phone-verified': 'secActPhone',
+  'guarded-on': 'secActGuardedOn', 'guarded-off': 'secActGuardedOff',
   'staff-join': 'secActStaffJoin', 'staff-leave': 'secActStaffLeave',
   'session-revoke': 'secActSessionRevoke',
 };
@@ -3197,7 +3198,7 @@ async function loadDevices(box, onRevoked) {
     return;
   }
   const locale = lang() === 'ar' ? 'ar' : lang() === 'en' ? 'en-GB' : 'fr-FR';
-  box.innerHTML = list.map((s) => `<div class="row"><div><div class="t">${esc(deviceLabel(s.ua))}${s.current ? ` <span class="tag ok">${T('devCurrent')}</span>` : ''}</div><div class="s">${T('devConnected')} ${s.created ? new Date(s.created).toLocaleString(locale, { dateStyle: 'short', timeStyle: 'short' }) : '—'}${s.ip ? ' · ' + esc(s.ip) : ''}</div></div><div class="right">${s.current ? '' : `<button class="btn small out" data-dev="${esc(s.id)}">${T('devRevoke')}</button>`}</div></div>`).join('');
+  box.innerHTML = list.map((s) => `<div class="row"><div><div class="t">${esc(deviceLabel(s.ua))}${s.current ? ` <span class="tag ok">${T('devCurrent')}</span>` : ''}</div><div class="s">${T('devConnected')} ${s.created ? new Date(s.created).toLocaleString(locale, { dateStyle: 'short', timeStyle: 'short' }) : '—'}${s.ip ? ' · ' + esc(s.ip) : ''}</div>${s.lastSeen ? `<div class="s">${T('devLastSeen')} ${new Date(Number(s.lastSeen)).toLocaleString(locale, { dateStyle: 'short', timeStyle: 'short' })}</div>` : ''}</div><div class="right">${s.current ? '' : `<button class="btn small out" data-dev="${esc(s.id)}">${T('devRevoke')}</button>`}</div></div>`).join('');
   box.querySelectorAll('[data-dev]').forEach((b) => {
     b.onclick = async () => {
       if (!confirm(T('devRevokeConfirm'))) return;
@@ -3468,6 +3469,8 @@ function settingsModal() {
     </details>
     ${accountHidden() ? '' : `<details><summary>${T('secAccount')}</summary>
     <label style="display:flex;gap:10px;align-items:center;min-height:44px;cursor:pointer"><input type="checkbox" id="setBigText" ${bigTextOn() ? 'checked' : ''} style="width:24px;height:24px"><span>${T('bigText')}</span></label>
+    ${me ? `<label style="display:flex;gap:10px;align-items:center;min-height:44px;cursor:pointer"><input type="checkbox" id="setGuarded" ${me.guarded ? 'checked' : ''} style="width:24px;height:24px"><span>${T('guarded')}</span></label>
+    <p class="hint">${T('guardedHint')}</p>` : ''}
     ${accountHTML()}
     ${me ? `<h3 style="margin-top:16px">${T('changePassword')}</h3>
       <label>${T('currentPassword')}</label><input id="pwCur" type="password" autocomplete="current-password">
@@ -3653,6 +3656,18 @@ function settingsModal() {
   d.querySelector('#logoDel').onclick = () => { logoDraft = ''; logoPrev.innerHTML = ''; };
   d.querySelector('#setInvRemReset').onclick = () => { d.querySelector('#setInvRem').value = INV_REMIND[lang()] || INV_REMIND.fr; };
   /* Taille de texte : réglage de l'appareil, ouvert aussi aux vendeurs. */
+  /* Compte protégé : la fenêtre de session passe de trente à sept jours.
+     L'état est relu du serveur à la prochaine ouverture de session. */
+  const guardedCb = d.querySelector('#setGuarded');
+  if (guardedCb) guardedCb.onchange = async () => {
+    const on = guardedCb.checked;
+    guardedCb.disabled = true;
+    const r = await api('/api/account/guarded', 'POST', { on });
+    guardedCb.disabled = false;
+    if (!r.ok) { guardedCb.checked = !on; alert(T('syncPending')); return; }
+    if (me) { me.guarded = on; rememberMe(me); }
+    alert(on ? T('guardedOn') : T('guardedOff'));
+  };
   const bigCb = d.querySelector('#setBigText');
   if (bigCb) bigCb.onchange = () => {
     try { localStorage.setItem(BIG_KEY, bigCb.checked ? '1' : '0'); } catch {}
@@ -4311,11 +4326,14 @@ async function signup(mode, identifier, password) {
 function loginErrorText(e) {
   const code = String(e || '');
   if (code.startsWith('locked:')) return T('lockedTries').replace('[n]', code.slice(7));
-  return code === 'server' ? T('gateOffline') : code === 'slow' ? T('tooManyTries') : T('badCredentials');
+  return code === 'server' ? T('gateOffline') : code === 'slow' ? T('tooManyTries')
+    : code === 'banned' ? T('netBlocked') : code === 'captcha' ? T('captchaNeed') : T('badCredentials');
 }
-async function login(identifier, password, code) {
+async function login(identifier, password, code, challenge) {
   const body = { login: identifier, password };
   if (code) body.totp = code;
+  /* Défi anti-robot : l'identifiant du défi et la réponse, rien de plus. */
+  if (challenge && challenge.id) { body.captcha = challenge.id; body.answer = String(challenge.answer || ''); }
   const r = await api('/api/login', 'POST', body);
   if (!r.ok) {
     /* Le serveur dit combien de minutes attendre quand l'identifiant est
@@ -4387,6 +4405,11 @@ function accountHTML() {
     <label>${T('loginId')}</label><input id="acLoginId" type="text" autocomplete="username">
     <label>${T('password')}</label><input id="acLoginPass" type="password" autocomplete="current-password">
     <label id="acTotpLabel" style="display:none">${T('totpCode')}</label><input id="acTotp" inputmode="numeric" maxlength="9" autocomplete="one-time-code" spellcheck="false" placeholder="123456" style="display:none">
+    <div id="acCapBox" hidden>
+      <p class="hint" id="acCapQ"></p>
+      <label for="acCap">${T('captchaAnswer')}</label>
+      <input id="acCap" inputmode="numeric" maxlength="3" autocomplete="off" spellcheck="false" placeholder="12">
+    </div>
     <button class="btn out" id="acLogin">${T('signIn')}</button>
     <button class="btn out" id="acForgot">${T('forgot')}</button>
     <p class="hint">${T('accountHint')}</p><p class="err" id="acErr"></p>`;
@@ -4422,13 +4445,35 @@ function wireAccount(d) {
     d.remove(); render();
     if (phoneVerifyPending) { phoneVerifyPending = false; verifyPhoneModal(true); }
   };
+  /* Défi anti-robot : le serveur le demande seulement après plusieurs échecs
+     depuis le même réseau. Une addition, deux secondes, puis on réessaie. */
+  const capBox = d.querySelector('#acCapBox');
+  const capQ = d.querySelector('#acCapQ');
+  const capInput = d.querySelector('#acCap');
+  let challenge = null;
+  const askChallenge = async () => {
+    challenge = null;
+    const r = await api('/api/login/challenge');
+    if (!r.ok || !r.data || !r.data.id) return false;
+    challenge = r.data;
+    if (capQ) capQ.textContent = T('captchaQuestion').replace('[q]', r.data.question);
+    if (capBox) capBox.hidden = false;
+    if (capInput) { capInput.value = ''; capInput.focus(); }
+    return true;
+  };
   d.querySelector('#acLogin').onclick = async () => {
     err.textContent = '';
     const identifier = d.querySelector('#acLoginId').value.trim();
     const pass = d.querySelector('#acLoginPass').value;
     if (!identifier || !pass) { err.textContent = T('badCredentials'); return; }
     const code = d.querySelector('#acTotp').value.trim();
-    const e = await login(identifier, pass, code);
+    const answer = challenge && capInput ? capInput.value.trim() : '';
+    const e = await login(identifier, pass, code, challenge ? { id: challenge.id, answer } : null);
+    if (e === 'captcha') {
+      const shown = await askChallenge();
+      err.textContent = shown ? T('captchaNeed') : T('tooManyTries');
+      return;
+    }
     if (e === 'totp') {
       d.querySelector('#acTotpLabel').style.display = '';
       d.querySelector('#acTotp').style.display = '';

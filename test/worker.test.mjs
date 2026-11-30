@@ -10,9 +10,9 @@ import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const source = fs.readFileSync(path.join(root, 'worker.js'), 'utf8')
-  + '\nexport { maskState, restoreMasked, publicUser, parsePerms, publicDocHtml, cleanSrc, SIGNUP_LIMIT, SIGNUP_WINDOW_MS, signupGuard, newRefCode, refSrc, isAdmin, extendPremium, canAddStaff, isPremiumUntil, validSupportWa, adminToken, adminFromToken, newPremiumCode, codeExpired, newResetCode, normalizeResetCode, OFFICIAL_URL_RE, adminCodes, codeForAdmin, adminSigningKey, stripeEvent, unlockPatterns, sessionHardEnd, lockFor, SESSION_MAX_DAYS, SESSION_DAYS, newAdminCode, totpAt, totpOk, totpMatch, adminTotps, csvOf, newBackupCode, normalizeBackupCode, issueBackupCodes, useBackupCode, backupCodesLeft, expireStalePayments, PENDING_DAYS, needsExpiryWarning, needsApprovalAlert, PAY_WARN_DAYS, APPROVAL_ALERT_HOURS, smsReady, sendResetSms, sendSms, newPhoneCode, normalizePhoneCode, sendVerifySms, permViolation, forgotReply, b32encode, newTotpSecret, totpUri };\n';
+  + '\nexport { maskState, restoreMasked, publicUser, parsePerms, publicDocHtml, cleanSrc, SIGNUP_LIMIT, SIGNUP_WINDOW_MS, signupGuard, newRefCode, refSrc, isAdmin, extendPremium, canAddStaff, isPremiumUntil, validSupportWa, adminToken, adminFromToken, newPremiumCode, codeExpired, newResetCode, normalizeResetCode, OFFICIAL_URL_RE, adminCodes, codeForAdmin, adminSigningKey, stripeEvent, unlockPatterns, sessionHardEnd, lockFor, SESSION_MAX_DAYS, SESSION_DAYS, sessionDays, SESSION_DAYS_PROTECTED, CAPTCHA_AFTER, IP_RE, newAdminCode, totpAt, totpOk, totpMatch, adminTotps, csvOf, newBackupCode, normalizeBackupCode, issueBackupCodes, useBackupCode, backupCodesLeft, expireStalePayments, PENDING_DAYS, needsExpiryWarning, needsApprovalAlert, PAY_WARN_DAYS, APPROVAL_ALERT_HOURS, smsReady, sendResetSms, sendSms, newPhoneCode, normalizePhoneCode, sendVerifySms, permViolation, forgotReply, b32encode, newTotpSecret, totpUri };\n';
 const mod = await import('data:text/javascript;base64,' + Buffer.from(source, 'utf8').toString('base64'));
-const { maskState, restoreMasked, publicUser, parsePerms, publicDocHtml, cleanSrc, SIGNUP_LIMIT, SIGNUP_WINDOW_MS, signupGuard, newRefCode, refSrc, isAdmin, extendPremium, canAddStaff, isPremiumUntil, validSupportWa, adminToken, adminFromToken, newPremiumCode, codeExpired, newResetCode, normalizeResetCode, OFFICIAL_URL_RE, adminCodes, codeForAdmin, adminSigningKey, stripeEvent, unlockPatterns, sessionHardEnd, lockFor, SESSION_MAX_DAYS, SESSION_DAYS, newAdminCode, totpAt, totpOk, totpMatch, adminTotps, csvOf, newBackupCode, normalizeBackupCode, issueBackupCodes, useBackupCode, backupCodesLeft, expireStalePayments, PENDING_DAYS, needsExpiryWarning, needsApprovalAlert, PAY_WARN_DAYS, APPROVAL_ALERT_HOURS, smsReady, sendResetSms, sendSms, newPhoneCode, normalizePhoneCode, sendVerifySms, permViolation, forgotReply, b32encode, newTotpSecret, totpUri } = mod;
+const { maskState, restoreMasked, publicUser, parsePerms, publicDocHtml, cleanSrc, SIGNUP_LIMIT, SIGNUP_WINDOW_MS, signupGuard, newRefCode, refSrc, isAdmin, extendPremium, canAddStaff, isPremiumUntil, validSupportWa, adminToken, adminFromToken, newPremiumCode, codeExpired, newResetCode, normalizeResetCode, OFFICIAL_URL_RE, adminCodes, codeForAdmin, adminSigningKey, stripeEvent, unlockPatterns, sessionHardEnd, lockFor, SESSION_MAX_DAYS, SESSION_DAYS, sessionDays, SESSION_DAYS_PROTECTED, CAPTCHA_AFTER, IP_RE, newAdminCode, totpAt, totpOk, totpMatch, adminTotps, csvOf, newBackupCode, normalizeBackupCode, issueBackupCodes, useBackupCode, backupCodesLeft, expireStalePayments, PENDING_DAYS, needsExpiryWarning, needsApprovalAlert, PAY_WARN_DAYS, APPROVAL_ALERT_HOURS, smsReady, sendResetSms, sendSms, newPhoneCode, normalizePhoneCode, sendVerifySms, permViolation, forgotReply, b32encode, newTotpSecret, totpUri } = mod;
 const { variant } = await import(new URL('../scripts/presentation.mjs', import.meta.url).href);
 
 const OWNER = 'owner-1';
@@ -696,6 +696,21 @@ test('plafond absolu : une session ne dépasse jamais 90 jours', () => {
   /* Sans date du tout, la fin absolue tombe quatre-vingt-dix jours après
      l'origine : une telle session est déjà rejetée par son expiration vide. */
   assert.equal(sessionHardEnd(0, 0), SESSION_MAX_DAYS * 86400000, 'une session sans date ne se prolonge pas');
+});
+
+/* Compte protégé : fenêtre de sept jours. Le défi anti-robot arrive après
+   cinq échecs, et la liste noire n'accepte qu'une adresse réseau. */
+test('le compte protégé raccourcit la session et le défi arrive après cinq échecs', () => {
+  assert.equal(SESSION_DAYS_PROTECTED, 7);
+  assert.equal(sessionDays(0), SESSION_DAYS, 'compte ordinaire : trente jours');
+  assert.equal(sessionDays(undefined), SESSION_DAYS);
+  assert.equal(sessionDays(1), 7, 'compte protégé : sept jours');
+  assert.equal(sessionDays(true), 7);
+  assert.equal(CAPTCHA_AFTER, 5, 'cinq échecs avant l’addition');
+  assert.ok(IP_RE.test('41.66.12.34'), 'IPv4 acceptée');
+  assert.ok(IP_RE.test('2a01:cb1d:8a2:1::5'), 'IPv6 acceptée');
+  assert.equal(IP_RE.test('41.66.12.34; DROP'), false, 'texte refusé');
+  assert.equal(IP_RE.test(''), false, 'vide refusé');
 });
 
 test('verrouillage de connexion : paliers 15 min, 1 h, 24 h', () => {

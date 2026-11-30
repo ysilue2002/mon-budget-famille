@@ -1,5 +1,10 @@
 const enc = new TextEncoder();
 const SESSION_DAYS = 30;
+/* Compte protégé : la fenêtre glissante retombe à sept jours. Un téléphone
+   laissé de côté cesse d'être une porte ouverte une semaine plus tard, sans
+   déconnecter le commerçant qui travaille tous les jours. */
+const SESSION_DAYS_PROTECTED = 7;
+const sessionDays = (guarded) => (Number(guarded) ? SESSION_DAYS_PROTECTED : SESSION_DAYS);
 /* Plafond absolu : la date glisse à chaque usage, mais une session ne vit
    jamais plus de quatre-vingt-dix jours après son ouverture. Un téléphone
    perdu cesse donc d'être une porte ouverte, même utilisé chaque jour. */
@@ -89,6 +94,12 @@ function ensureSchema(env) {
     env.DB.prepare('CREATE TABLE IF NOT EXISTS public_docs (token TEXT PRIMARY KEY, user_id TEXT NOT NULL, number TEXT NOT NULL, json TEXT NOT NULL, updated INTEGER NOT NULL)'),
     env.DB.prepare('CREATE TABLE IF NOT EXISTS installs (src TEXT NOT NULL, day TEXT NOT NULL, hits INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (src, day))'),
     env.DB.prepare('CREATE TABLE IF NOT EXISTS app_config (key TEXT PRIMARY KEY, value TEXT NOT NULL)'),
+    /* Liste noire d'adresses réseau, décidée par l'administration : chaque
+       blocage a une date de fin, jamais une interdiction éternelle. */
+    env.DB.prepare('CREATE TABLE IF NOT EXISTS ip_bans (ip TEXT PRIMARY KEY, until INTEGER NOT NULL, note TEXT, actor TEXT, created INTEGER NOT NULL)'),
+    /* Défi de connexion : une petite addition à résoudre après cinq échecs
+       depuis la même adresse. Seule l'empreinte de la réponse est gardée. */
+    env.DB.prepare('CREATE TABLE IF NOT EXISTS login_challenges (id TEXT PRIMARY KEY, answer TEXT NOT NULL, expires INTEGER NOT NULL)'),
     /* Codes de réinitialisation : huit signes à dicter, valables trente
        minutes, utilisés une seule fois. Seul leur empreinte est stockée. */
     env.DB.prepare('CREATE TABLE IF NOT EXISTS reset_codes (code TEXT PRIMARY KEY, user_id TEXT NOT NULL, created INTEGER NOT NULL, expires INTEGER NOT NULL, used INTEGER NOT NULL DEFAULT 0)'),
@@ -159,6 +170,9 @@ function ensureSchema(env) {
     try { await env.DB.prepare('ALTER TABLE sessions ADD COLUMN created INTEGER').run(); } catch {}
     try { await env.DB.prepare('ALTER TABLE sessions ADD COLUMN ip TEXT').run(); } catch {}
     try { await env.DB.prepare('ALTER TABLE sessions ADD COLUMN ua TEXT').run(); } catch {}
+    /* Compte protégé : le commerçant choisit une fenêtre de session de sept
+       jours au lieu de trente. */
+    try { await env.DB.prepare('ALTER TABLE users ADD COLUMN guarded INTEGER NOT NULL DEFAULT 0').run(); } catch {}
     /* Codes d'activation : date de validité et date d'utilisation, pour
        n'accepter un code qu'un temps et savoir qui s'en est servi. */
     try { await env.DB.prepare('ALTER TABLE premium_codes ADD COLUMN expires INTEGER').run(); } catch {}
@@ -187,7 +201,7 @@ async function currentUser(request, env) {
   const hash = await sha256(token);
   /* Le vendeur hérite du Premium de la boutique, pas du sien. */
   const row = await env.DB.prepare(
-    `SELECT s.user_id AS id, u.email, u.phone, u.phone_verified, u.name, u.owner_id, u.role, u.perms, u.totp_on, s.expires, s.created,
+    `SELECT s.user_id AS id, u.email, u.phone, u.phone_verified, u.name, u.owner_id, u.role, u.perms, u.totp_on, u.guarded, s.expires, s.created,
        CASE WHEN u.owner_id IS NULL THEN COALESCE(u.premium_until, 0)
             ELSE COALESCE((SELECT o.premium_until FROM users o WHERE o.id = u.owner_id), 0) END AS premium_until
      FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token = ?`,
@@ -199,15 +213,18 @@ async function currentUser(request, env) {
     await env.DB.prepare('DELETE FROM sessions WHERE token = ?').bind(hash).run();
     return null;
   }
-  /* Expiration glissante : chaque usage repousse la date de trente jours, donc
-     seule une session réellement inutilisée finit par expirer. L'écriture est
-     limitée à une fois par heure par session pour ne pas alourdir chaque
-     requête : tant que la date est proche du maximum, il n'y a rien à faire. */
-  if (Number(row.expires) - now < SESSION_DAYS * 86400000 - 3600000) {
-    await env.DB.prepare('UPDATE sessions SET expires = ? WHERE token = ?')
-      .bind(Math.min(now + SESSION_DAYS * 86400000, hardEnd), hash).run();
+  /* Expiration glissante : chaque usage repousse la date, donc seule une
+     session réellement inutilisée finit par expirer. L'écriture est limitée à
+     une fois par heure par session pour ne pas alourdir chaque requête. La
+     cible tient compte de la fenêtre (trente jours, sept pour un compte
+     protégé) et du plafond absolu : activer le compte protégé raccourcit donc
+     la session courante dès la requête suivante. */
+  const days = sessionDays(row.guarded);
+  const target = Math.min(now + days * 86400000, hardEnd);
+  if (Math.abs(Number(row.expires) - target) > 3600000) {
+    await env.DB.prepare('UPDATE sessions SET expires = ? WHERE token = ?').bind(target, hash).run();
   }
-  return { id: row.id, email: row.email, phone: row.phone, phoneVerified: !!Number(row.phone_verified), name: row.name || null, ownerId: row.owner_id || null, role: row.role || 'owner', perms: parsePerms(row.perms), totp: !!Number(row.totp_on), premiumUntil: Number(row.premium_until) || 0 };
+  return { id: row.id, email: row.email, phone: row.phone, phoneVerified: !!Number(row.phone_verified), name: row.name || null, ownerId: row.owner_id || null, role: row.role || 'owner', perms: parsePerms(row.perms), totp: !!Number(row.totp_on), guarded: !!Number(row.guarded), premiumUntil: Number(row.premium_until) || 0 };
 }
 
 /* Fin absolue d'une session : quatre-vingt-dix jours après son ouverture.
@@ -221,9 +238,10 @@ function sessionHardEnd(created, expires) {
 /* La session garde de quoi la reconnaître dans la liste des appareils : date
    d'ouverture, adresse réseau et navigateur. Aucun de ces repères n'est un
    secret ; le jeton, lui, n'est jamais relu ni affiché. */
-async function createSession(env, userId, request) {
+async function createSession(env, userId, request, days = SESSION_DAYS) {
   const token = hex(crypto.getRandomValues(new Uint8Array(32)));
-  const expires = Date.now() + SESSION_DAYS * 86400000;
+  const windowDays = days === SESSION_DAYS_PROTECTED ? SESSION_DAYS_PROTECTED : SESSION_DAYS;
+  const expires = Date.now() + windowDays * 86400000;
   const ip = (request && request.headers.get('cf-connecting-ip')) || 'local';
   const ua = String((request && request.headers.get('user-agent')) || '').slice(0, 200);
   await env.DB.prepare('INSERT INTO sessions (token, user_id, expires, created, ip, ua) VALUES (?, ?, ?, ?, ?, ?)')
@@ -235,7 +253,7 @@ async function createSession(env, userId, request) {
   await env.DB.prepare(
     'DELETE FROM sessions WHERE user_id = ? AND token NOT IN (SELECT token FROM sessions WHERE user_id = ? ORDER BY COALESCE(created, 0) DESC, expires DESC LIMIT 5)',
   ).bind(userId, userId).run();
-  return `ac_session=${token}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${SESSION_DAYS * 86400}`;
+  return `ac_session=${token}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${windowDays * 86400}`;
 }
 
 /* Code de réinitialisation : huit signes sans I, O, 0 ni 1, faciles à dicter
@@ -826,6 +844,50 @@ async function clearLoginLock(env, who) {
   await env.DB.prepare('DELETE FROM login_locks WHERE who = ?').bind(who).run().catch(() => {});
 }
 
+/* Liste noire d'adresses : un refus net, avec une date de fin en base. Elle
+   s'applique à la connexion et à l'inscription, jamais à une session déjà
+   ouverte : on ne coupe pas une caisse en pleine journée de travail. */
+const IP_RE = /^[0-9a-f:.]{3,45}$/i;
+async function ipBanned(env, ip) {
+  const addr = String(ip || '').trim();
+  if (!IP_RE.test(addr)) return false;
+  try {
+    const row = await env.DB.prepare('SELECT until FROM ip_bans WHERE ip = ?').bind(addr).first();
+    return !!row && Number(row.until) > Date.now();
+  } catch { return false; }
+}
+
+/* Cinq échecs depuis une adresse : une petite addition à résoudre avant de
+   réessayer. Elle coûte deux secondes à un humain et arrête les robots, avant
+   que le verrou de quinze minutes ne tombe. Le défi sert une seule fois. */
+const CAPTCHA_AFTER = 5;
+async function ipFailures(env, ip) {
+  try {
+    const row = await env.DB.prepare('SELECT hits, reset FROM throttle WHERE key = ?').bind('login-ip:' + ip).first();
+    return row && Number(row.reset) > Date.now() ? Number(row.hits) || 0 : 0;
+  } catch { return 0; }
+}
+async function newChallenge(env) {
+  const a = 2 + Math.floor(Math.random() * 8);
+  const b = 2 + Math.floor(Math.random() * 8);
+  const id = hex(crypto.getRandomValues(new Uint8Array(8)));
+  const answer = String(a + b);
+  await env.DB.prepare('INSERT INTO login_challenges (id, answer, expires) VALUES (?, ?, ?)')
+    .bind(id, await sha256(id + ':' + answer), Date.now() + 10 * 60000).run();
+  return { id, question: `${a} + ${b}`, expires: 600 };
+}
+async function challengeOk(env, id, answer) {
+  const key = String(id || '').trim();
+  const given = String(answer || '').replace(/\D/g, '').slice(0, 3);
+  if (!/^[a-f0-9]{16}$/.test(key) || !given) return false;
+  const row = await env.DB.prepare('SELECT answer, expires FROM login_challenges WHERE id = ?').bind(key).first().catch(() => null);
+  /* Le défi est consommé même si la réponse est fausse : on ne laisse pas
+     rejouer une addition jusqu'à tomber juste. */
+  await env.DB.prepare('DELETE FROM login_challenges WHERE id = ?').bind(key).run().catch(() => {});
+  if (!row || Number(row.expires) < Date.now()) return false;
+  return same(await sha256(key + ':' + given), String(row.answer || ''));
+}
+
 /* Entretien de la base : sessions expirées, codes périmés, compteurs de
    limitation et invitations dépassées sont effacés au fil des requêtes. Un
    Worker n'a pas de tâche de fond garantie : la purge profite donc d'une
@@ -853,6 +915,9 @@ async function purgeExpired(env) {
       /* Verrous de connexion expirés ou abandonnés depuis plus de sept jours :
          ils ne servent plus et encombreraient la table. */
       env.DB.prepare('DELETE FROM login_locks WHERE until < ? OR last < ?').bind(now, now - 7 * 86400000),
+      /* Blocages d'adresses et défis de connexion périmés. */
+      env.DB.prepare('DELETE FROM ip_bans WHERE until < ?').bind(now),
+      env.DB.prepare('DELETE FROM login_challenges WHERE expires < ?').bind(now),
     ]);
   } catch (e) {
     /* Un entretien raté ne doit jamais faire échouer la requête du commerçant. */
@@ -956,6 +1021,7 @@ function publicUser(u) {
     name: u.name || null,
     phoneVerified: !!Number(u.phoneVerified !== undefined ? u.phoneVerified : u.phone_verified),
     totp: !!Number(u.totp !== undefined ? u.totp : u.totp_on),
+    guarded: !!Number(u.guarded !== undefined ? u.guarded : u.guarded_on),
     ownerId: u.ownerId || u.owner_id || null,
     role: u.role || 'owner',
     perms: parsePerms(u.perms),
@@ -1378,6 +1444,7 @@ async function api(request, env, url, ctx) {
 
   if (path === '/api/signup' && request.method === 'POST') {
     const ip = request.headers.get('cf-connecting-ip') || 'local';
+    if (await ipBanned(env, ip)) return json({ error: 'banned' }, 403);
     if (await signupGuard(env, ip)) return json({ error: 'slow' }, 429);
     const body = await readBody(request);
     const email = String(body.email || '').trim().toLowerCase();
@@ -1428,11 +1495,25 @@ async function api(request, env, url, ctx) {
     return json({ user: publicUser({ id, email: email || null, phone: phone || null, phoneVerified: 0, premiumUntil: 0 }), verify }, 200, { 'set-cookie': cookie });
   }
 
+  /* Défi anti-robot : une addition simple, servie seulement quand l'adresse
+     a déjà échoué plusieurs fois. Aucun service externe, aucun cookie. */
+  if (path === '/api/login/challenge' && request.method === 'GET') {
+    const ip = request.headers.get('cf-connecting-ip') || 'local';
+    if (await blocked(env, 'captcha:' + ip, 40)) return json({ error: 'slow' }, 429);
+    await tooMany(env, 'captcha:' + ip, 40, 10 * 60000);
+    try {
+      return json(await newChallenge(env));
+    } catch { return json({ error: 'server' }, 500); }
+  }
+
   if (path === '/api/login' && request.method === 'POST') {
     const body = await readBody(request);
     const identifier = String(body.login || body.email || '').trim();
     const ip = request.headers.get('cf-connecting-ip') || 'local';
     const ipKey = 'login-ip:' + ip;
+    /* Une adresse sur liste noire est refusée avant tout calcul de mot de
+       passe : inutile de faire travailler le processeur pour un refus connu. */
+    if (await ipBanned(env, ip)) return json({ error: 'banned' }, 403);
     /* Deux compteurs, pas un : une boutique, un cybercafé ou un réseau mobile
        partagent une adresse IP. Une personne qui se trompe de mot de passe ne
        doit pas bloquer ses vendeurs — seul son propre identifiant se bloque. */
@@ -1450,6 +1531,12 @@ async function api(request, env, url, ctx) {
       return json({ error: 'locked', minutes: Math.max(1, Math.ceil((lockedUntil - Date.now()) / 60000)) }, 429);
     }
     if (await blocked(env, idKey, 10) || await blocked(env, ipKey, 100) || await blocked(env, userKey, 10)) return json({ error: 'slow' }, 429);
+    /* Cinq échecs depuis cette adresse : petite addition avant de réessayer.
+       Un échec de défi ne touche pas au verrou du compte visé, pour qu'un
+       plaisantin ne ferme pas la boutique d'un autre en se trompant exprès. */
+    if (await ipFailures(env, ip) >= CAPTCHA_AFTER && !(await challengeOk(env, body.captcha, body.answer))) {
+      return json({ error: 'captcha', need: true }, 401);
+    }
     const password = String(body.password || '');
     let user = null;
     if (identifier.includes('@')) {
@@ -1516,7 +1603,8 @@ async function api(request, env, url, ctx) {
     }
     await clearLoginLock(env, who);
     await secLog(env, user.id, 'login', ip && ip !== 'local' ? `${how} · ${ip}` : how);
-    const cookie = await createSession(env, user.id, request);
+    /* Compte protégé : la nouvelle session naît déjà avec la fenêtre courte. */
+    const cookie = await createSession(env, user.id, request, sessionDays(user.guarded));
     return json({ user: publicUser(user) }, 200, { 'set-cookie': cookie });
   }
 
@@ -1672,6 +1760,7 @@ async function api(request, env, url, ctx) {
     const list = adminList(env);
     if (!list.length || !adminSigningKey(env)) return json({ error: 'notconfigured' }, 503);
     const ip = request.headers.get('cf-connecting-ip') || 'local';
+    if (await ipBanned(env, ip)) return json({ error: 'banned' }, 403);
     const body = await readBody(request);
     const email = String(body.email || '').trim().toLowerCase();
     const code = String(body.code || '');
@@ -2319,6 +2408,7 @@ async function api(request, env, url, ctx) {
     const purgeRow = await env.DB.prepare("SELECT value FROM app_config WHERE key = 'purgeAt'").first().catch(() => null);
     const codeRow = await env.DB.prepare("SELECT value FROM app_config WHERE key = 'adminCodeRotatedAt'").first().catch(() => null);
     const lockRows = await env.DB.prepare('SELECT who, fails, until FROM login_locks WHERE until > ? ORDER BY until DESC LIMIT 10').bind(now).all().catch(() => ({ results: [] }));
+    const banRows = await env.DB.prepare('SELECT ip, until, note, actor FROM ip_bans WHERE until > ? ORDER BY until DESC LIMIT 50').bind(now).all().catch(() => ({ results: [] }));
     return json({
       counts: {
         ...counts,
@@ -2328,6 +2418,7 @@ async function api(request, env, url, ctx) {
         oldestSession: await one('SELECT COALESCE(MIN(created), 0) AS n FROM sessions WHERE expires > ?', now),
       },
       locks: (lockRows.results || []).map((r) => ({ who: String(r.who || ''), fails: Number(r.fails) || 0, until: Number(r.until) || 0 })),
+      bans: (banRows.results || []).map((r) => ({ ip: String(r.ip || ''), until: Number(r.until) || 0, note: r.note ? String(r.note) : '', actor: r.actor ? String(r.actor) : '' })),
       purgeAt: purgeRow ? Number(purgeRow.value) || 0 : 0,
       codeRotatedAt: codeRow ? Number(codeRow.value) || 0 : 0,
       mail: !!env.RESEND_API_KEY,
@@ -2335,6 +2426,42 @@ async function api(request, env, url, ctx) {
       sms: smsReady(env),
       sessionMaxDays: SESSION_MAX_DAYS,
     });
+  }
+
+  /* Liste noire d'adresses réseau : lecture, ajout et levée. Chaque blocage
+     porte une durée ; rien n'est éternel et rien ne touche aux sessions déjà
+     ouvertes. */
+  if (path === '/api/admin/ip-bans' && request.method === 'GET') {
+    const rows = await env.DB.prepare('SELECT ip, until, note, actor FROM ip_bans WHERE until > ? ORDER BY until DESC LIMIT 50').bind(Date.now()).all().catch(() => ({ results: [] }));
+    return json({
+      bans: (rows.results || []).map((r) => ({
+        ip: String(r.ip || ''), until: Number(r.until) || 0,
+        note: r.note ? String(r.note) : '', actor: r.actor ? String(r.actor) : '',
+      })),
+    });
+  }
+
+  if (path === '/api/admin/ip-bans' && request.method === 'POST') {
+    const body = await readBody(request);
+    const ip = String(body.ip || '').trim();
+    if (!IP_RE.test(ip)) return json({ error: 'ip' }, 400);
+    const hours = Math.min(720, Math.max(1, Math.round(Number(body.hours) || 24)));
+    const note = String(body.note || '').trim().slice(0, 120);
+    const until = Date.now() + hours * 3600000;
+    await env.DB.prepare(
+      'INSERT INTO ip_bans (ip, until, note, actor, created) VALUES (?, ?, ?, ?, ?) ON CONFLICT(ip) DO UPDATE SET until = excluded.until, note = excluded.note, actor = excluded.actor',
+    ).bind(ip, until, note || null, admin.email, Date.now()).run();
+    await adminLog(env, admin.email, 'ban', ip, `connexions refusées ${hours} h${note ? ' · ' + note : ''}`);
+    return json({ ok: true, ip, until });
+  }
+
+  if (path === '/api/admin/ip-bans' && request.method === 'DELETE') {
+    const body = await readBody(request);
+    const ip = String(body.ip || '').trim();
+    if (!IP_RE.test(ip)) return json({ error: 'ip' }, 400);
+    const r = await env.DB.prepare('DELETE FROM ip_bans WHERE ip = ?').bind(ip).run();
+    await adminLog(env, admin.email, 'unban', ip, 'blocage levé');
+    return json({ ok: true, removed: (r.meta && r.meta.changes) || 0 });
   }
 
   /* Essai d'e-mail : le seul moyen de vérifier RESEND_API_KEY et MAIL_FROM
@@ -2661,9 +2788,21 @@ async function api(request, env, url, ctx) {
     });
   }
 
-  /* Les appareils connectés du compte : date d'ouverture, adresse et
-     navigateur. Le jeton n'est jamais renvoyé, seulement un court préfixe de
-     son empreinte pour désigner une ligne à fermer. */
+  /* Compte protégé : fenêtre glissante de sept jours au lieu de trente. Le
+     choix prend effet tout de suite sur les prochaines ouvertures, et la
+     session courante se raccourcit à sa prochaine utilisation. */
+  if (path === '/api/account/guarded' && request.method === 'POST') {
+    if (!user) return json({ error: 'auth' }, 401);
+    const body = await readBody(request);
+    const on = body.on === true || body.on === 'true' || Number(body.on) === 1;
+    await env.DB.prepare('UPDATE users SET guarded = ? WHERE id = ?').bind(on ? 1 : 0, user.id).run();
+    await secLog(env, user.id, on ? 'guarded-on' : 'guarded-off', 'durée de session');
+    return json({ ok: true, guarded: on, sessionDays: sessionDays(on) });
+  }
+
+  /* Les appareils connectés du compte : date d'ouverture, dernière activité,
+     adresse et navigateur. Le jeton n'est jamais renvoyé, seulement un court
+     préfixe de son empreinte pour désigner une ligne à fermer. */
   if (path === '/api/sessions' && request.method === 'GET') {
     if (!user) return json({ error: 'auth' }, 401);
     const token = cookieOf(request, 'ac_session');
@@ -2671,12 +2810,18 @@ async function api(request, env, url, ctx) {
     const rows = await env.DB.prepare(
       'SELECT token, expires, created, ip, ua FROM sessions WHERE user_id = ? AND expires > ? ORDER BY COALESCE(created, 0) DESC LIMIT 50',
     ).bind(user.id, Date.now()).all();
+    /* La dernière activité n'est pas stockée à part : chaque usage repousse
+       l'expiration de la fenêtre entière, donc « expires − fenêtre » la donne
+       à l'heure près, sans une écriture de plus par requête. */
+    const days = sessionDays(user.guarded);
+    const now = Date.now();
     return json({
       sessions: (rows.results || []).map((r) => ({
         id: String(r.token).slice(0, 10),
         current: same(String(r.token), keep),
         created: Number(r.created) || 0,
         expires: Number(r.expires) || 0,
+        lastSeen: Math.min(now, Math.max(Number(r.created) || 0, (Number(r.expires) || 0) - days * 86400000)),
         /* Date de fermeture absolue : la session ne se prolonge jamais
            au-delà, même utilisée tous les jours. */
         capAt: sessionHardEnd(r.created, r.expires),
