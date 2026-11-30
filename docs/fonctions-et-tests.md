@@ -327,8 +327,9 @@ Ce qui protège déjà l'application :
   échecs ferment la porte quinze minutes, quinze échecs une heure, vingt
   échecs un jour. Le compte est remis à zéro par une connexion réussie ou
   après sept jours sans échec ; l'administration le débloque d'un clic
-  (Boutiques → Débloquer), et le message affiché dit combien de minutes
-  attendre.
+  (Boutiques → Débloquer ou onglet Santé), et le message affiché dit combien
+  de minutes attendre. Les verrous expirés ou abandonnés depuis plus de
+  sept jours sont purgés automatiquement.
 - **Données périmées** : sessions expirées, codes de réinitialisation et de
   vérification dépassés, invitations échues, copies de factures anciennes et
   compteurs de limitation sont effacés automatiquement, au plus une fois par
