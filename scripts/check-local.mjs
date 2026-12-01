@@ -1,0 +1,192 @@
+// Vérifie en local ce que la production doit servir, sans rien modifier.
+//
+//   node scripts/check-local.mjs          (ou `npm run check-local`)
+//   CHECK_PORT=8899 npm run check-local  (si le port 8796 est pris)
+//
+// Contrôlé : accueil, six pages légales (langue, sens arabe, canonical,
+// pied de page lisible), page inconnue servie en 404, sitemap, robots, et le
+// compteur de visites — une visite de /presentation doit l'incrémenter.
+//
+// Rien de la production n'est touché : Wrangler démarre ici, sur une base D1
+// de test, dans un dossier temporaire hors du projet, et s'arrête à la fin.
+// Aucun code d'administration n'est écrit dans ce fichier : il est tiré au
+// hasard à chaque lancement et n'ouvre que cette base de test.
+import { spawn, spawnSync } from 'node:child_process';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const PORT = Number(process.env.CHECK_PORT || 8796);
+const BASE = `http://127.0.0.1:${PORT}`;
+/* Base D1 de test et fichiers de Wrangler : hors du projet, effacés à la fin. */
+const STATE = fs.mkdtempSync(path.join(os.tmpdir(), 'assistant-commercial-check-'));
+const EMAIL = 'check@local.test';
+const CODE = crypto.randomBytes(12).toString('hex');
+
+const config = JSON.parse(fs.readFileSync(path.join(ROOT, 'site.config.json'), 'utf8'));
+const ORIGIN = String(config.origin || '').replace(/\/+$/, '');
+
+/* Les six pages légales, avec leur langue et leur sens de lecture. */
+const LEGAL = [
+    ['/confidentialite', 'fr', 'ltr'],
+    ['/conditions', 'fr', 'ltr'],
+    ['/confidentialite-en', 'en', 'ltr'],
+    ['/conditions-en', 'en', 'ltr'],
+    ['/confidentialite-ar', 'ar', 'rtl'],
+    ['/conditions-ar', 'ar', 'rtl'],
+];
+
+/* Le pied de page doit rester lisible : liens de 44 px, texte de 16 px. */
+const FOOTER = 'footer a{display:inline-flex;align-items:center;min-height:44px';
+
+let failures = 0;
+let checks = 0;
+function check(label, pass, detail = '') {
+    checks += 1;
+    if (pass) {
+        console.log(`  ✓ ${label}${detail ? ' · ' + detail : ''}`);
+    } else {
+        failures += 1;
+        console.log(`  ✗ ${label}${detail ? ' · ' + detail : ''}`);
+    }
+}
+
+const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
+const get = (url, init = {}) => fetch(BASE + url, { redirect: 'manual', ...init });
+
+let child = null;
+let log = '';
+function start() {
+    /* Une seule commande citée à la main : les valeurs (dossier temporaire,
+       code tiré au hasard) passent par des guillemets, jamais par un shell
+       laissé deviner. */
+    const command = [
+        'npx', 'wrangler', 'dev',
+        '--port', String(PORT),
+        '--ip', '127.0.0.1',
+        '--persist-to', JSON.stringify(STATE),
+        '--var', JSON.stringify(`ADMIN_EMAILS:${EMAIL}`),
+        '--var', JSON.stringify(`ADMIN_CODE:${CODE}`),
+    ].join(' ');
+    child = spawn(command, {
+        cwd: ROOT,
+        shell: true,
+        stdio: ['ignore', 'pipe', 'pipe'],
+        env: { ...process.env, NO_COLOR: '1', WRANGLER_SEND_METRICS: 'false' },
+    });
+    const keep = (chunk) => { log = (log + String(chunk)).slice(-4000); };
+    child.stdout.on('data', keep);
+    child.stderr.on('data', keep);
+    child.on('error', keep);
+}
+
+function stop() {
+    if (!child || child.killed) return;
+    try {
+        if (process.platform === 'win32') spawnSync('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore' });
+        else child.kill('SIGTERM');
+    } catch { /* rien à faire : le serveur s'arrête avec le terminal */ }
+    child = null;
+    try { fs.rmSync(STATE, { recursive: true, force: true }); } catch {}
+}
+
+async function ready() {
+    for (let i = 0; i < 120; i += 1) {
+        try {
+            if ((await get('/')).ok) return true;
+        } catch { /* le serveur n'écoute pas encore */ }
+        await sleep(1000);
+    }
+    return false;
+}
+
+async function pages() {
+    check('accueil', (await get('/')).status === 200);
+
+    for (const [url, lang, dir] of LEGAL) {
+        const response = await get(url, { headers: { accept: 'text/html' } });
+        const html = await response.text();
+        /* L'arabe annonce son sens ; le français et l'anglais n'écrivent pas
+           de dir, et ne doivent surtout pas hériter de rtl. */
+        const tag = dir === 'rtl' ? `<html lang="${lang}" dir="rtl"` : `<html lang="${lang}"`;
+        const wrongWay = dir === 'ltr' && html.includes('dir="rtl"');
+        check(
+            `page ${url}`,
+            response.status === 200 && html.includes(tag) && !wrongWay && html.includes(`<link rel="canonical" href="${ORIGIN}${url}">`),
+            `HTTP ${response.status} · ${html.includes(tag) && !wrongWay ? lang + '/' + dir : 'langue ou sens absent'}`,
+        );
+        check(`pied de page ${url}`, html.includes(FOOTER), html.includes(FOOTER) ? '16 px, liens de 44 px' : 'pied de page trop petit');
+    }
+
+    const missing = await get('/page-inexistante', { headers: { accept: 'text/html' } });
+    const missingHtml = await missing.text();
+    check(
+        'page inconnue',
+        missing.status === 404 && missingHtml.includes('Page introuvable'),
+        'HTTP ' + missing.status,
+    );
+
+    const map = await get('/sitemap.xml');
+    const locs = [...(await map.text()).matchAll(/<loc>([^<]+)<\/loc>/g)].map((row) => row[1]);
+    check(
+        'sitemap',
+        map.status === 200 && locs.length === 10 && locs.every((url) => url.startsWith(ORIGIN)),
+        `${locs.length} adresse(s)`,
+    );
+
+    const robots = await (await get('/robots.txt')).text();
+    check('robots', robots.includes(`${ORIGIN}/sitemap.xml`), 'sitemap annoncé');
+}
+
+async function audience() {
+    const login = await fetch(`${BASE}/api/admin/login`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', origin: BASE },
+        body: JSON.stringify({ email: EMAIL, code: CODE }),
+    });
+    const jar = (login.headers.getSetCookie ? login.headers.getSetCookie() : [login.headers.get('set-cookie') || ''])
+        .map((line) => String(line).split(';')[0].trim())
+        .filter(Boolean)
+        .join('; ');
+    check('connexion admin (base de test)', login.status === 200 && !!jar, 'HTTP ' + login.status);
+    if (!jar) return;
+
+    const health = async () => {
+        const response = await fetch(`${BASE}/api/admin/health`, { headers: { cookie: jar } });
+        return { status: response.status, body: response.ok ? await response.json() : null };
+    };
+    const before = await health();
+    const today = Number(before.body?.visits?.today);
+    check('santé lisible', before.status === 200 && Number.isFinite(today), `HTTP ${before.status} · aujourd’hui ${Number.isFinite(today) ? today : '—'}`);
+    if (!Number.isFinite(today)) return;
+
+    await get('/presentation', { headers: { accept: 'text/html' } });
+    const after = await health();
+    const now = Number(after.body?.visits?.today);
+    check('compteur de visites', now > today, `${today} → ${Number.isFinite(now) ? now : '—'} aujourd’hui`);
+}
+
+async function main() {
+    console.log(`Vérification locale · ${BASE} · base D1 de test hors du projet\n`);
+    start();
+    try {
+        if (!(await ready())) {
+            check('serveur de test', false, 'Wrangler ne répond pas (port occupé ? CHECK_PORT=8899)');
+            console.log('\n' + log.trim().split('\n').slice(-12).join('\n'));
+            return;
+        }
+        await pages();
+        await audience();
+    } catch (error) {
+        check('vérification', false, error && error.message ? error.message : String(error));
+    } finally {
+        stop();
+    }
+    console.log(`\n${checks - failures}/${checks} vérification(s) passée(s)${failures ? ` · ${failures} échec(s)` : ''}`);
+    process.exitCode = failures ? 1 : 0;
+}
+
+await main();

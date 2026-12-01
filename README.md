@@ -74,6 +74,10 @@ connecter et vérifier la synchronisation entre deux navigateurs.
 efface (comptes et boutiques comprises).
 - `npm test` vérifie les calculs (crédit, TVA, stock, montants) et la fusion
   entre deux appareils, sans dépendance : `node --test`.
+- `npm run check-local` vérifie en local ce que la production doit servir :
+  page 404, six pages légales (langue, sens arabe, pied de page), sitemap,
+  robots et compteur de visites. Wrangler démarre sur une base de test hors
+  du projet et s'arrête à la fin ; code 0 = tout passe.
 - `public/sw.js` et `public/version.json` sont **générés** : `npm run cache`
   (appelé aussi par `npm run dev`) calcule une version à partir du contenu de
   `public/` et la liste des fichiers préchargés. Ne pas les modifier à la main ;
