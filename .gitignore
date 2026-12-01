@@ -12,6 +12,9 @@ out/
 vite.log
 dev.log
 
+# État local des vérifications (base D1 de test, captures, codes admin de test)
+.tmp-e2e-state/
+
 .DS_Store
 Thumbs.db
 
