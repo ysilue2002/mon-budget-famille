@@ -272,6 +272,7 @@
         <p class="hint" style="margin-top:0">Connexions réussies par jour, d’après le journal de sécurité (cent lignes gardées par compte). Survolez une barre pour la date et le nombre.</p>
         <div class="days" id="healthDays"></div>
         <p class="hint" id="healthDaysHint" style="margin-top:0"></p>
+        <p class="hint" id="healthVisits"></p>
         <p class="hint" id="healthRate"></p>
         <p class="hint" id="healthBiggest"></p>
       </div>
@@ -1177,6 +1178,14 @@
       document.getElementById('healthDaysHint').textContent = days.length
         ? `${days[0].day} → ${days[days.length - 1].day} · jour le plus chargé : ${num(peak)} connexion(s).`
         : '';
+      /* Audience : pages publiques seulement, compteurs agrégés (aucun
+         visiteur identifié). Les pages sont nommées en clair pour l'admin. */
+      const vis = d.visits || {};
+      const top = (vis.top || []).filter((x) => Number(x.n) > 0);
+      document.getElementById('healthVisits').textContent = vis.total
+        ? `Visites des pages publiques : ${num(vis.total)} sur 30 jours, ${num(vis.today)} aujourd’hui.` +
+          (top.length ? ` Pages les plus vues : ${top.map((x) => `${x.path} (${num(x.n)})`).join(' · ')}.` : '')
+        : 'Aucune visite comptée pour le moment (les pages publiques sont comptées sans cookie ni adresse IP).';
       const st = d.loginStats || {};
       const rate = Number(st.rate) || 0;
       document.getElementById('healthRate').textContent = `Taux d’échec de connexion : ${String(rate).replace('.', ',')} % (${num(st.fail)} échec(s) de mot de passe ou de code 2FA sur ${num((Number(st.ok) || 0) + (Number(st.fail) || 0))} tentative(s)).`;

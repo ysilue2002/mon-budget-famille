@@ -1,9 +1,13 @@
 /* GÉNÉRÉ par scripts/cache.js — ne pas modifier à la main.
    Modèle : scripts/sw.template.js. */
-const CACHE = 'assistant-commercial-7fb035a6b6';
+const CACHE = 'assistant-commercial-fe55616f20';
 const PRECACHE = [
   "./",
+  "./404.html",
   "./app.min.js",
+  "./conditions.html",
+  "./confidentialite.html",
+  "./favicon.ico",
   "./i18n.min.js",
   "./icons/apple-touch-icon.png",
   "./icons/icon-192.png",

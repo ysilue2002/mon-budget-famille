@@ -3715,6 +3715,7 @@ function settingsModal() {
     <p class="hint">${T('cookieCurrent')} : <b id="ckState">—</b></p>
     <button class="btn small" id="ckYes">${T('cookieYes')}</button>
     <button class="btn small out" id="ckNo">${T('cookieNo')}</button>
+    <p class="hint"><a href="confidentialite" target="_blank" rel="noopener">${T('privacyPage')}</a> · <a href="conditions" target="_blank" rel="noopener">${T('termsPage')}</a></p>
     <label style="display:flex;gap:10px;align-items:center;min-height:44px;cursor:pointer;margin-top:12px"><input type="checkbox" id="setHideAccount" ${accountHidden() ? 'checked' : ''} style="width:24px;height:24px"><span>${T('hideAccount')}</span></label>
     <p class="hint">${T('hideAccountHint')}</p>
     </details>
@@ -5214,20 +5215,23 @@ function showAuthGate() {
   function drawForm() {
     form.innerHTML = gateMode === 'signup'
       ? `<div class="seg" id="gIdentType"><button type="button" data-m="email" class="on">${T('byEmail')}</button><button type="button" data-m="phone">${T('byPhone')}</button></div>
-         <label id="gIdentLabel">${T('email')}</label><input id="gIdent" type="email" autocomplete="email">
-         <label>${T('password')}</label><input id="gPass" type="password" autocomplete="new-password">
+         <label id="gIdentLabel">${T('email')}</label><input id="gIdent" type="email" autocomplete="email" required maxlength="200">
+         <label>${T('password')}</label><input id="gPass" type="password" autocomplete="new-password" required minlength="8" maxlength="200">
+         <div aria-hidden="true" style="position:absolute;left:-9999px;width:1px;height:1px;overflow:hidden"><label>Ne pas remplir<input id="gTrap" tabindex="-1" autocomplete="off" maxlength="100"></label></div>
          <label>${T('business')}</label>
          <label>${T('companyForm')}</label><select id="gCompany">${formOptions('')}</select>
          <label>${T('country')}</label><select id="gCountry">${countryOptions(db.settings.country || 'CI')}</select>
          <p class="hint">${T('currency')} : <b id="gCur">${currencyFor(db.settings.country || 'CI')}</b></p>
-         <label>${T('city')}</label><input id="gCity" autocomplete="address-level2">
+         <label>${T('city')}</label><input id="gCity" autocomplete="address-level2" required maxlength="80">
          <details><summary>${T('moreInfo')}</summary>
          <label>${T('district')}</label><input id="gDistrict">
          <label>${T('address')}</label><input id="gAddress" autocomplete="street-address">
          </details>
-         <button class="btn" id="gGo">${T('createAccount')}</button><p class="err" id="gErr"></p>`
-      : `<label>${T('loginId')}</label><input id="gLoginId" type="text" autocomplete="username" placeholder="awa@exemple.com / +225 07 00 00 00 00">
-         <label>${T('password')}</label><input id="gPass" type="password" autocomplete="current-password">
+         <button class="btn" id="gGo">${T('createAccount')}</button>
+         <p class="hint">${T('legalAccept')} <a href="confidentialite" target="_blank" rel="noopener">${T('privacyPage')}</a> · <a href="conditions" target="_blank" rel="noopener">${T('termsPage')}</a></p>
+         <p class="err" id="gErr"></p>`
+      : `<label>${T('loginId')}</label><input id="gLoginId" type="text" autocomplete="username" required maxlength="200" placeholder="awa@exemple.com / +225 07 00 00 00 00">
+         <label>${T('password')}</label><input id="gPass" type="password" autocomplete="current-password" required maxlength="200">
          <label id="gTotpLabel" style="display:none">${T('totpCode')}</label><input id="gTotp" inputmode="numeric" maxlength="9" autocomplete="one-time-code" spellcheck="false" placeholder="123456" style="display:none">
          <button class="btn" id="gGo">${T('signIn')}</button>
          <button class="btn out" id="gForgot">${T('forgot')}</button>
@@ -5257,6 +5261,10 @@ function showAuthGate() {
       const err = form.querySelector('#gErr');
       const pass = form.querySelector('#gPass').value;
       err.textContent = '';
+      /* Piège à robots : un humain ne voit jamais ce champ, un script le
+         remplit. On s'arrête sans rien créer. */
+      const trap = form.querySelector('#gTrap');
+      if (trap && trap.value) { err.textContent = T('badCredentials'); return; }
       if (gateMode === 'signup') {
         const ident = form.querySelector('#gIdent').value.trim();
         const country = form.querySelector('#gCountry').value;

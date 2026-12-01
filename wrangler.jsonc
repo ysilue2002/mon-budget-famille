@@ -9,13 +9,12 @@
     "directory": "./public",
     "binding": "ASSETS",
     "not_found_handling": "single-page-application",
-    // Sans ça, en développement, le repli vers index.html répond aux navigations
-    // vers /f/<jeton> : la facture ne s'affiche jamais dans un navigateur local,
-    // alors qu'en production le Worker passe bien en premier.
-    // Les pages passent aussi par le Worker en développement : sans cela les
-    // en-têtes de sécurité (CSP de /admin, HSTS) n'apparaîtraient qu'en
-    // production, et un contrôle local ne prouverait rien.
-    "run_worker_first": ["/f/*", "/api/*", "/", "/index.html", "/admin", "/admin.html"]
+    // En production, le Worker reçoit toutes les requêtes avant les fichiers :
+    // c'est lui qui pose les en-têtes de sécurité, redirige http:// vers https://
+    // et sert la page 404. En développement, le faire passer en premier pour
+    // tout (et pas seulement /f, /api et /admin) évite un contrôle local qui ne
+    // prouverait rien.
+    "run_worker_first": true
   },
   "d1_databases": [
     {

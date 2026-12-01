@@ -76,6 +76,21 @@ function newRefCode() {
    comme tous les canaux. */
 const refSrc = (code) => (code ? 'p-' + String(code).toLowerCase().replace(/[^a-z0-9]/g, '') : '');
 
+/* Compteur de visites agrégé : un jour, une page, un nombre. Il ne garde ni
+   l'adresse du visiteur ni son navigateur, donc il ne sert qu'à savoir quelles
+   pages servent. Écriture silencieuse : une erreur de compteur ne casse jamais
+   l'affichage d'une page. */
+async function bumpVisit(env, path) {
+  try {
+    const day = new Date().toISOString().slice(0, 10);
+    await ensureSchema(env);
+    await env.DB.prepare('INSERT INTO visits (day, path, hits) VALUES (?, ?, 1) ON CONFLICT(day, path) DO UPDATE SET hits = hits + 1').bind(day, path).run();
+    if ((Number(new Date().getUTCDate()) === 1) && Math.random() < 0.05) {
+      await env.DB.prepare('DELETE FROM visits WHERE day < ?').bind(new Date(Date.now() - 400 * 86400000).toISOString().slice(0, 10)).run();
+    }
+  } catch { /* le compteur ne bloque rien */ }
+}
+
 let schemaReady;
 function ensureSchema(env) {
   if (schemaReady) return schemaReady;
@@ -93,6 +108,9 @@ function ensureSchema(env) {
     env.DB.prepare('CREATE INDEX IF NOT EXISTS state_history_user ON state_history(user_id, id)'),
     env.DB.prepare('CREATE TABLE IF NOT EXISTS public_docs (token TEXT PRIMARY KEY, user_id TEXT NOT NULL, number TEXT NOT NULL, json TEXT NOT NULL, updated INTEGER NOT NULL)'),
     env.DB.prepare('CREATE TABLE IF NOT EXISTS installs (src TEXT NOT NULL, day TEXT NOT NULL, hits INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (src, day))'),
+    /* Mesure d'audience maison : un compteur par jour et par page publique.
+       Aucun cookie, aucune adresse IP, aucun identifiant de visiteur. */
+    env.DB.prepare('CREATE TABLE IF NOT EXISTS visits (day TEXT NOT NULL, path TEXT NOT NULL, hits INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (day, path))'),
     env.DB.prepare('CREATE TABLE IF NOT EXISTS app_config (key TEXT PRIMARY KEY, value TEXT NOT NULL)'),
     /* Liste noire d'adresses réseau, décidée par l'administration : chaque
        blocage a une date de fin, jamais une interdiction éternelle. */
@@ -2460,7 +2478,7 @@ async function api(request, env, url, ctx) {
         return Number(r && r.n) || 0;
       } catch { return 0; }
     };
-    const tables = ['users', 'sessions', 'state', 'state_history', 'security_log', 'admin_log', 'payments', 'throttle', 'login_locks', 'public_docs', 'installs'];
+    const tables = ['users', 'sessions', 'state', 'state_history', 'security_log', 'admin_log', 'payments', 'throttle', 'login_locks', 'public_docs', 'installs', 'visits'];
     const counts = {};
     for (const table of tables) counts[table] = await one(`SELECT COUNT(*) AS n FROM ${table}`);
     const purgeRow = await env.DB.prepare("SELECT value FROM app_config WHERE key = 'purgeAt'").first().catch(() => null);
@@ -2486,6 +2504,14 @@ async function api(request, env, url, ctx) {
     ).first().catch(() => null);
     const lockRows = await env.DB.prepare('SELECT who, fails, until FROM login_locks WHERE until > ? ORDER BY until DESC LIMIT 10').bind(now).all().catch(() => ({ results: [] }));
     const banRows = await env.DB.prepare('SELECT ip, until, note, actor FROM ip_bans WHERE until > ? ORDER BY until DESC LIMIT 50').bind(now).all().catch(() => ({ results: [] }));
+    /* Audience : compteurs agrégés des pages publiques, sans visiteur
+       identifiable. Trente jours pour la tendance, et le détail du jour. */
+    const sinceDay = new Date(now - 29 * 86400000).toISOString().slice(0, 10);
+    const today = new Date(now).toISOString().slice(0, 10);
+    const visitDays = await env.DB.prepare('SELECT day, SUM(hits) AS n FROM visits WHERE day >= ? GROUP BY day ORDER BY day').bind(sinceDay).all().catch(() => ({ results: [] }));
+    const visitTop = await env.DB.prepare('SELECT path, SUM(hits) AS n FROM visits WHERE day >= ? GROUP BY path ORDER BY n DESC LIMIT 5').bind(sinceDay).all().catch(() => ({ results: [] }));
+    const visitsToday = await one('SELECT COALESCE(SUM(hits), 0) AS n FROM visits WHERE day = ?', today);
+    const visits30 = await one('SELECT COALESCE(SUM(hits), 0) AS n FROM visits WHERE day >= ?', sinceDay);
     return json({
       counts: {
         ...counts,
@@ -2507,6 +2533,12 @@ async function api(request, env, url, ctx) {
       mailFrom: env.MAIL_FROM ? String(env.MAIL_FROM) : '',
       sms: smsReady(env),
       sessionMaxDays: SESSION_MAX_DAYS,
+      visits: {
+        today: visitsToday,
+        total: visits30,
+        days: (visitDays.results || []).map((r) => ({ day: String(r.day || ''), n: Number(r.n) || 0 })),
+        top: (visitTop.results || []).map((r) => ({ path: String(r.path || ''), n: Number(r.n) || 0 })),
+      },
     });
   }
 
@@ -3362,6 +3394,13 @@ const docMissing = `<!doctype html><html lang="fr"><head><meta charset="utf-8"><
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
+    /* HTTPS obligatoire : une adresse http:// renvoie vers la même page en
+       https://. En local (localhost, 127.0.0.1) on laisse passer, sinon le
+       développement et les tests ne pourraient plus rien ouvrir. */
+    if (url.protocol === 'http:' && url.hostname !== 'localhost' && url.hostname !== '127.0.0.1') {
+      url.protocol = 'https:';
+      return Response.redirect(url.toString(), 301);
+    }
     /* Page publique d'une facture, ouverte par le QR du document. */
     const share = url.pathname.match(/^\/f\/([a-f0-9]{24})$/);
     if (share) {
@@ -3407,8 +3446,31 @@ export default {
         return json({ error: 'server' }, 500);
       }
     }
-    const response = await env.ASSETS.fetch(request);
-    const copy = new Response(response.body, response);
+    /* Pages réellement écrites, avec ou sans .html. Toute autre adresse sans
+       extension et demandée comme une page reçoit la page 404 (et non le
+       contenu de l'application, qui laisserait croire que l'adresse existe). */
+    const knownPages = new Set([
+      '/', '/index.html', '/presentation', '/presentation.html',
+      '/presentation-en', '/presentation-en.html', '/presentation-ar', '/presentation-ar.html',
+      '/confidentialite', '/confidentialite.html', '/conditions', '/conditions.html',
+      '/flyer', '/flyer.html', '/a4', '/a4.html', '/admin', '/admin.html',
+      '/404', '/404.html',
+    ]);
+    const cleanPath = url.pathname.replace(/\/+$/, '') || '/';
+    const wantsHtml = request.method === 'GET' && String(request.headers.get('accept') || '').includes('text/html');
+    const fileLike = /\.[a-z0-9]{1,8}$/i.test(cleanPath) && !/\.html?$/i.test(cleanPath);
+    const missing = wantsHtml && !knownPages.has(cleanPath) && !fileLike;
+    /* Adresse propre : les fichiers .html sont redirigés par l'hébergeur, et
+       une redirection renverrait un corps vide à la place de la page 404. */
+    const target = missing ? new Request(new URL('/404', url), request) : request;
+    const response = await env.ASSETS.fetch(target);
+    const copy = new Response(response.body, { status: missing ? 404 : response.status, headers: response.headers });
+    /* Audience : seules les pages publiques sont comptées, jamais /admin, ni
+       les factures partagées, ni les fichiers. */
+    if (wantsHtml && !missing && !cleanPath.startsWith('/admin') && cleanPath !== '/404' && env.DB) {
+      const count = new Set(['/', '/index.html', '/presentation', '/presentation.html', '/presentation-en', '/presentation-en.html', '/presentation-ar', '/presentation-ar.html', '/confidentialite', '/conditions']);
+      if (count.has(cleanPath) && ctx && ctx.waitUntil) ctx.waitUntil(bumpVisit(env, cleanPath));
+    }
     copy.headers.set('x-content-type-options', 'nosniff');
     copy.headers.set('referrer-policy', 'strict-origin-when-cross-origin');
     copy.headers.set('x-frame-options', 'SAMEORIGIN');

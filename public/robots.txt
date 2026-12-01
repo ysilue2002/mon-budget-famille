@@ -1,0 +1,8 @@
+User-agent: *
+Allow: /
+Disallow: /admin
+Disallow: /admin.html
+Disallow: /api/
+Disallow: /f/
+
+Sitemap: https://site-a48ebaa71ce945cc8ab9ac9be7f59aa8.freebuff.page/sitemap.xml

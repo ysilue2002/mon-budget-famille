@@ -487,6 +487,38 @@ et signale les échecs d'envoi SMS.
    tournant, commandes fournisseur, catalogue WhatsApp, verrouillage par
    code) : idées seulement, listées dans le même artifact, aucune n'est codée.
 
+## Qualité web, référencement et confiance
+
+Vérifié le 1er décembre 2026. Les pages sont statiques (servies par le Worker),
+le français est la langue de référence ; les pages légales sont en français,
+avec un lien depuis les trois versions de la présentation.
+
+| Point | État | Preuve / limite |
+| --- | --- | --- |
+| 1. Politique de confidentialité | Fait | `/confidentialite` : données, durées, cookies, droits, contact. |
+| 2. Conditions générales | Fait | `/conditions` : compte, données, usage, disponibilité, responsabilité, résiliation. |
+| 3. Clés secrètes hors du front-end | Fait, vérifié | Aucune valeur de secret dans `public/` ; `/api/config` ne renvoie que des drapeaux publics. Les noms de variables n'apparaissent que dans l'aide admin. |
+| 4. HTTPS forcé | Fait | Redirection 301 `http://` → `https://` dans le Worker (hors localhost), HSTS un an, `includeSubDomains`. Non testable en local (Wrangler sert en http) : à contrôler sur l'adresse publique. |
+| 5. Bandeau de consentement | Déjà en place | Bandeau au premier lancement, choix mémorisé et modifiable dans Réglages → Confidentialité. |
+| 6. Titres et descriptions meta | Fait | `index`, présentation (fr/en/ar), pages légales, 404 ; `admin` en `noindex`. |
+| 7. Image d'aperçu réseaux sociaux | Déjà en place | `og.jpg` (1200×630) + variantes `og-en.jpg`, `og-ar.jpg`, balises Open Graph et Twitter. |
+| 8. Favicon | Fait | `favicon.ico` (16/32/48) + icône PNG 192 et icône iOS. |
+| 9. Sitemap et robots.txt | Fait | `/sitemap.xml` (6 pages propres) et `/robots.txt` (admin, API et factures exclus). |
+| 10. Texte alternatif | Fait, vérifié | Toutes les `<img>` des pages publiques ont un `alt` ; les logos décoratifs sont vides et `aria-hidden` quand le nom est écrit à côté. |
+| 11. Images compressées | Fait | PNG réencodés (icônes 512 : 213 → 146 Ko, 185 → 135 Ko ; 192 : 49 → 38 Ko), JPEG qualité 82 progressifs (64 → 56 Ko). |
+| 12. Vitesse vérifiée | Mesurée | En local, compressé : page 1,1 Ko, `app.min.js` 60 Ko, `i18n.min.js` 13 Ko, CSS 5,6 Ko ; première réponse 0,03–0,21 s. Mesure locale, pas un audit Lighthouse. |
+| 13. Contraste | Vérifié | Ratios calculés : texte principal 15,5:1, gris 5,3:1 sur crème et 5,6:1 sur blanc, en-tête 7,5:1, boutons 6,7 à 9,1:1, mode sombre 9:1 et 11,6:1. Tous ≥ 4,5:1. |
+| 14. Mobile | Déjà en place | `viewport` sur les 10 pages, grilles fluides, 6 points de rupture, boutons ≥ 44 px ; présentation testée à 360 px de large. |
+| 15. Page 404 | Fait | `/404` servie avec le statut 404 pour toute adresse inconnue, liens vers l'application et les pages légales. |
+| 16. Liens cassés | Vérifiés | Contrôle automatique des `href`/`src` locaux sur les 10 pages : aucun cassé (les deux liens `/api/admin/export` de l'admin sont des téléchargements, pas des pages). |
+| 17. Validation des formulaires | Fait | Champs `required`, `minlength`, `maxlength`, types e-mail/téléphone, messages d'erreur en clair ; le serveur revalide (e-mail, téléphone, mot de passe). |
+| 18. Anti-spam | Fait | Limite d'inscriptions par adresse IP côté serveur, verrouillage après échecs, piège à robots invisible dans le formulaire. |
+| 19. Mesure d'audience | Fait | Compteur maison dans D1 : visites par jour et par page publique, sans cookie ni adresse IP. Affiché dans Admin → Santé (30 jours, aujourd'hui, pages les plus vues). |
+| 20. Un seul appel à l'action | Fait | La présentation garde un seul bouton principal (« Ouvrir l'application ») ; les pages légales n'ont que la navigation et le contact. |
+
+À refaire après un changement de domaine : l'URL absolue des balises Open Graph,
+le `sitemap.xml`, `robots.txt` et les adresses canoniques.
+
 ## Dépôt GitHub
 
 Le dépôt `ysilue2002/mon-budget-famille`, branche `main`, ne contient plus
