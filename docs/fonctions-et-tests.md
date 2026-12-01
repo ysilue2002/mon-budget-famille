@@ -4,6 +4,8 @@ Adresse de production : https://site-a48ebaa71ce945cc8ab9ac9be7f59aa8.freebuff.p
 
 Adresse d'aperçu (base séparée) : https://site-76790ebf295d4dc6ace09a7ebc4544ad.freebuff.page
 
+Adresse unique : `site.config.json`. `npm run site-url` recopie cette adresse dans les pages publiques, les pages légales, le sitemap, `robots.txt` et cette documentation ; `npm run site-url -- --check` échoue si une autre adresse y subsiste. `build.js` et `server.js` lisent le même fichier.
+
 Code : dépôt `ysilue2002/mon-budget-famille`, branche `assistant-commercial`.
 L'ancienne application n'y existe plus.
 

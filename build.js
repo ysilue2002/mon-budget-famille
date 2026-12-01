@@ -2,8 +2,10 @@
 // Aucune dépendance : ce script écrit un fichier HTML dans les dossiers
 // de publication usuels.
 const fs = require('node:fs');
+const path = require('node:path');
 
-const TARGET = 'https://site-a48ebaa71ce945cc8ab9ac9be7f59aa8.freebuff.page';
+/* Adresse unique : site.config.json (voir scripts/site-url.mjs). */
+const TARGET = JSON.parse(fs.readFileSync(path.join(__dirname, 'site.config.json'), 'utf8')).origin.replace(/\/+$/, '');
 
 const html = `<!doctype html>
 <html lang="fr">

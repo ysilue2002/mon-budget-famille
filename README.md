@@ -22,7 +22,7 @@ manque (bénéfice estimé).
 
 L'application est hébergée sur Freebuff Sites (Cloudflare Workers + D1) :
 
-- production : https://site-a48ebaa71ce945cc8ab9ac9be7f59aa8.freebuff.page
+- production : https://site-a48ebaa71ce945cc8ab9ac9be7f59aa8.freebuff.page (adresse unique : `site.config.json`, recopiée par `npm run site-url`)
 - aperçu : https://site-76790ebf295d4dc6ace09a7ebc4544ad.freebuff.page
 
 Le serveur a besoin de la liaison D1 `DB`. Pour activer l'envoi des e-mails de

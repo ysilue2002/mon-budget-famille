@@ -2,8 +2,11 @@
 // Il ne contient aucune donnée : il envoie simplement vers l'application
 // hébergée sur Freebuff (Cloudflare Workers + base D1).
 const http = require('node:http');
+const fs = require('node:fs');
+const path = require('node:path');
 
-const TARGET = 'https://site-a48ebaa71ce945cc8ab9ac9be7f59aa8.freebuff.page';
+/* Adresse unique : site.config.json (voir scripts/site-url.mjs). */
+const TARGET = JSON.parse(fs.readFileSync(path.join(__dirname, 'site.config.json'), 'utf8')).origin.replace(/\/+$/, '');
 const PORT = process.env.PORT || 10000;
 
 const page = `<!doctype html>
