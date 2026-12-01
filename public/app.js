@@ -320,6 +320,8 @@ const num = (kind) => {
   return kind + '-' + y + '-' + String(db.seq[kind]).padStart(3, '0');
 };
 const lang = () => db.settings.lang || 'fr';
+/* Les pages légales existent en fr/en/ar : le lien suit la langue choisie. */
+const legalHref = (base) => base + (lang() === 'en' ? '-en' : lang() === 'ar' ? '-ar' : '');
 /* Le français arrive avec la page ; l'anglais et l'arabe sont chargés à la
    demande (22 et 21 Ko de moins à télécharger pour qui lit en français).
    Sans réseau au premier changement : on reste en français, rien ne casse. */
@@ -3715,7 +3717,7 @@ function settingsModal() {
     <p class="hint">${T('cookieCurrent')} : <b id="ckState">—</b></p>
     <button class="btn small" id="ckYes">${T('cookieYes')}</button>
     <button class="btn small out" id="ckNo">${T('cookieNo')}</button>
-    <p class="hint"><a href="confidentialite" target="_blank" rel="noopener">${T('privacyPage')}</a> · <a href="conditions" target="_blank" rel="noopener">${T('termsPage')}</a></p>
+    <p class="hint"><a href="${legalHref('confidentialite')}" target="_blank" rel="noopener">${T('privacyPage')}</a> · <a href="${legalHref('conditions')}" target="_blank" rel="noopener">${T('termsPage')}</a></p>
     <label style="display:flex;gap:10px;align-items:center;min-height:44px;cursor:pointer;margin-top:12px"><input type="checkbox" id="setHideAccount" ${accountHidden() ? 'checked' : ''} style="width:24px;height:24px"><span>${T('hideAccount')}</span></label>
     <p class="hint">${T('hideAccountHint')}</p>
     </details>
@@ -5228,7 +5230,7 @@ function showAuthGate() {
          <label>${T('address')}</label><input id="gAddress" autocomplete="street-address">
          </details>
          <button class="btn" id="gGo">${T('createAccount')}</button>
-         <p class="hint">${T('legalAccept')} <a href="confidentialite" target="_blank" rel="noopener">${T('privacyPage')}</a> · <a href="conditions" target="_blank" rel="noopener">${T('termsPage')}</a></p>
+         <p class="hint">${T('legalAccept')} <a href="${legalHref('confidentialite')}" target="_blank" rel="noopener">${T('privacyPage')}</a> · <a href="${legalHref('conditions')}" target="_blank" rel="noopener">${T('termsPage')}</a></p>
          <p class="err" id="gErr"></p>`
       : `<label>${T('loginId')}</label><input id="gLoginId" type="text" autocomplete="username" required maxlength="200" placeholder="awa@exemple.com / +225 07 00 00 00 00">
          <label>${T('password')}</label><input id="gPass" type="password" autocomplete="current-password" required maxlength="200">

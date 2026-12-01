@@ -3453,6 +3453,8 @@ export default {
       '/', '/index.html', '/presentation', '/presentation.html',
       '/presentation-en', '/presentation-en.html', '/presentation-ar', '/presentation-ar.html',
       '/confidentialite', '/confidentialite.html', '/conditions', '/conditions.html',
+      '/confidentialite-en', '/confidentialite-en.html', '/confidentialite-ar', '/confidentialite-ar.html',
+      '/conditions-en', '/conditions-en.html', '/conditions-ar', '/conditions-ar.html',
       '/flyer', '/flyer.html', '/a4', '/a4.html', '/admin', '/admin.html',
       '/404', '/404.html',
     ]);
@@ -3468,7 +3470,7 @@ export default {
     /* Audience : seules les pages publiques sont comptées, jamais /admin, ni
        les factures partagées, ni les fichiers. */
     if (wantsHtml && !missing && !cleanPath.startsWith('/admin') && cleanPath !== '/404' && env.DB) {
-      const count = new Set(['/', '/index.html', '/presentation', '/presentation.html', '/presentation-en', '/presentation-en.html', '/presentation-ar', '/presentation-ar.html', '/confidentialite', '/conditions']);
+      const count = new Set(['/', '/index.html', '/presentation', '/presentation.html', '/presentation-en', '/presentation-en.html', '/presentation-ar', '/presentation-ar.html', '/confidentialite', '/conditions', '/confidentialite-en', '/confidentialite-ar', '/conditions-en', '/conditions-ar']);
       if (count.has(cleanPath) && ctx && ctx.waitUntil) ctx.waitUntil(bumpVisit(env, cleanPath));
     }
     copy.headers.set('x-content-type-options', 'nosniff');

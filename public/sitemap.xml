@@ -31,9 +31,33 @@
     <priority>0.4</priority>
   </url>
   <url>
+    <loc>https://site-a48ebaa71ce945cc8ab9ac9be7f59aa8.freebuff.page/confidentialite-en</loc>
+    <lastmod>2026-12-01</lastmod>
+    <changefreq>yearly</changefreq>
+    <priority>0.3</priority>
+  </url>
+  <url>
+    <loc>https://site-a48ebaa71ce945cc8ab9ac9be7f59aa8.freebuff.page/confidentialite-ar</loc>
+    <lastmod>2026-12-01</lastmod>
+    <changefreq>yearly</changefreq>
+    <priority>0.3</priority>
+  </url>
+  <url>
     <loc>https://site-a48ebaa71ce945cc8ab9ac9be7f59aa8.freebuff.page/conditions</loc>
     <lastmod>2026-12-01</lastmod>
     <changefreq>yearly</changefreq>
     <priority>0.4</priority>
+  </url>
+  <url>
+    <loc>https://site-a48ebaa71ce945cc8ab9ac9be7f59aa8.freebuff.page/conditions-en</loc>
+    <lastmod>2026-12-01</lastmod>
+    <changefreq>yearly</changefreq>
+    <priority>0.3</priority>
+  </url>
+  <url>
+    <loc>https://site-a48ebaa71ce945cc8ab9ac9be7f59aa8.freebuff.page/conditions-ar</loc>
+    <lastmod>2026-12-01</lastmod>
+    <changefreq>yearly</changefreq>
+    <priority>0.3</priority>
   </url>
 </urlset>

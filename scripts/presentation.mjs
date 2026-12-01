@@ -25,7 +25,11 @@ export function variant(html, lang) {
     .replace(/<html lang="[^"]*"/, `<html lang="${l}"${l === 'ar' ? ' dir="rtl"' : ''}`)
     .replace(/content="([^"]*)\/og(-en|-ar)?\.jpe?g"/, `content="$1/og${suffix}.jpg"`)
     .replace(/(<meta property="og:locale" content=")[^"]*"/, `$1${OG_LOCALES[l]}"`)
-    .replace(/(<meta property="og:url" content="[^"]*\/)presentation(\.html)?"/, `$1presentation${suffix}"`);
+    .replace(/(<meta property="og:url" content="[^"]*\/)presentation(\.html)?"/, `$1presentation${suffix}"`)
+    /* Les pages légales existent en trois langues : le pied de page d'une
+       version anglaise ou arabe ne doit pas renvoyer vers le français. */
+    .replace('href="confidentialite"', `href="confidentialite${suffix}"`)
+    .replace('href="conditions"', `href="conditions${suffix}"`);
 }
 
 function main() {
