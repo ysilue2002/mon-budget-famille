@@ -49,7 +49,7 @@ function charger() {
   vm.runInContext(read('public/i18n-ar.js'), ctx, { filename: 'i18n-ar.js' });
   vm.runInContext(read('public/app.js'), ctx, { filename: 'app.js' });
   vm.runInContext(
-    'globalThis.__ac = { creditOf, paidOf, paysOf, debtOf, totalDebt, qtyOf, vatOf, ttcOf, amountOf, money, fr, mergeStates, fresh, loadDB, saveDB, stateBytes, countRecords, methodLabel, methodOptions, figures, isoOf, todayISO, costKnownOf, bilans, invoiceDue, unpaidInvoices, saleFromInvoice, invoiceReminderText, remindLabel, remindQueue, invReminderTpl, remindStats, forgottenInvoices, remindDelay, pastSaleRecord, autoDue, supplierDueItems, logRemind, MAIL_LOG_MAX, mailLogCSV, filteredLog, logExportName, MAX_STATE, refSrc, inviteUrl, presentationUrl, db };',
+    'globalThis.__ac = { creditOf, paidOf, paysOf, debtOf, totalDebt, qtyOf, vatOf, ttcOf, amountOf, money, fr, mergeStates, fresh, loadDB, saveDB, stateBytes, countRecords, methodLabel, methodOptions, figures, isoOf, todayISO, costKnownOf, bilans, invoiceDue, unpaidInvoices, saleFromInvoice, invoiceReminderText, remindLabel, remindQueue, invReminderTpl, remindStats, forgottenInvoices, remindDelay, pastSaleRecord, autoDue, supplierDueItems, logRemind, MAIL_LOG_MAX, mailLogCSV, filteredLog, logExportName, MAX_STATE, refSrc, inviteUrl, presentationUrl, parseCsv, csvPlan, outsideAt, db };',
     ctx,
   );
   return { ac: ctx.__ac, ctx };
@@ -455,7 +455,9 @@ test('chaque relance est journalisée et le journal reste borné', () => {
 /* --- export du journal --- */
 
 test('le journal des relances s’exporte en CSV lisible', () => {
-  dansVm(`db.mailLog = [
+  /* L'export ne dépend pas des filtres à l'écran : on les remet à zéro, sinon
+     les relances de novembre sortent du filtre « ce mois-ci » en décembre. */
+  dansVm(`logChannel = 'all'; logResult = 'all'; logPeriod = 'tout'; db.mailLog = [
     { id: 'l1', at: Date.parse('2026-11-17T10:30:00'), number: 'FAC-1', party: 'Awa "A"', amount: 5000, channel: 'wa', to: '0700', ok: true },
     { id: 'l2', at: Date.parse('2026-11-17T11:00:00'), number: 'FAC-2', party: 'Koffi', amount: 2000, channel: 'email', to: 'k@x.ci', ok: false }];`);
   const lines = dansVm('mailLogCSV()').split('\r\n');
@@ -549,4 +551,50 @@ test('la relance fournisseur ne garde que les numéros et les restes dus', () =>
   assert.equal(items[0].name, 'Grossiste');
   assert.equal(items[0].rest, 20000);
   assert.equal(items[0].phone, '+225 07 00 00 00 00');
+});
+
+test('le lecteur CSV gère BOM, point-virgule, virgule et guillemets', () => {
+  const rows = ac.parseCsv('\ufeffnom;prix de vente\r\n"Savon, doux";1500\r\nCafé;2000\r\n');
+  assert.equal(rows.length, 3, 'en-tête et deux lignes');
+  /* Les tableaux viennent d'un autre contexte VM : les recopier pour que
+     l'égalité profonde compare les valeurs et non le prototype. */
+  assert.deepEqual([...rows[0]], ['nom', 'prix de vente']);
+  assert.deepEqual([...rows[1]], ['Savon, doux', '1500'], 'virgule protégée par les guillemets');
+  assert.deepEqual([...rows[2]], ['Café', '2000']);
+  const commas = ac.parseCsv('nom,telephone\n"Awa ""la grande""",0700000000');
+  assert.deepEqual([...commas[1]], ['Awa "la grande"', '0700000000'], 'guillemets doublés');
+});
+
+test('le plan CSV reconnaît articles et clients par leurs en-têtes', () => {
+  const plan = ac.csvPlan("nom;prix d'achat;prix de vente;quantité;seuil;téléphone;adresse\nSavon;700;1000;12;3;0700000000;Adjamé\n");
+  assert.equal(plan.products.length, 1);
+  assert.equal(plan.parties.length, 1);
+  assert.equal(plan.products[0].name, 'Savon');
+  assert.equal(plan.products[0].buy, 700);
+  assert.equal(plan.products[0].sell, 1000);
+  assert.equal(plan.products[0].qty, 12);
+  assert.equal(plan.products[0].alert, 3);
+  assert.equal(plan.parties[0].phone, '0700000000');
+  assert.equal(plan.parties[0].address, 'Adjamé');
+  /* Un fichier de contacts seuls ne crée pas d'articles. */
+  const contacts = ac.csvPlan('nom;téléphone\nAwa;0700000000\n');
+  assert.equal(contacts.products.length, 0);
+  assert.equal(contacts.parties.length, 1);
+  /* Un fichier d'articles seuls ne crée pas de clients. */
+  const articles = ac.csvPlan('nom;prix de vente\nSavon;1000\n');
+  assert.equal(articles.products.length, 1);
+  assert.equal(articles.parties.length, 0);
+});
+
+test('les horaires d’ouverture couvrent le jour et la nuit', () => {
+  const jour = { hoursAlert: true, openFrom: 8, openTo: 20 };
+  assert.equal(ac.outsideAt(new Date(2026, 0, 5, 9, 0), jour), false, '9 h : ouvert');
+  assert.equal(ac.outsideAt(new Date(2026, 0, 5, 20, 0), jour), true, '20 h : fermé');
+  assert.equal(ac.outsideAt(new Date(2026, 0, 5, 7, 59), jour), true, '7 h 59 : fermé');
+  const nuit = { hoursAlert: true, openFrom: 22, openTo: 6 };
+  assert.equal(ac.outsideAt(new Date(2026, 0, 5, 23, 0), nuit), false, '23 h : ouvert la nuit');
+  assert.equal(ac.outsideAt(new Date(2026, 0, 5, 3, 0), nuit), false, '3 h : ouvert la nuit');
+  assert.equal(ac.outsideAt(new Date(2026, 0, 5, 12, 0), nuit), true, 'midi : fermé');
+  assert.equal(ac.outsideAt(new Date(2026, 0, 5, 12, 0), { ...jour, hoursAlert: false }), false, 'alerte désactivée');
+  assert.equal(ac.outsideAt(new Date(2026, 0, 5, 12, 0), { hoursAlert: true, openFrom: 8, openTo: 8 }), false, 'journée entière');
 });

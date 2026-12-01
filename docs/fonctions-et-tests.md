@@ -71,7 +71,7 @@ L'ancienne application n'y existe plus.
 | Export JSON complet (serveur) | Fait, testé en local : bouton dans Sauvegarde ; l’endpoint réserve l’export au patron et renvoie compte, équipe, toutes les tables et les 200 derniers événements de sécurité. Contrôles : 200 pour le patron, 401 anonyme |
 | Import CSV des articles et clients | Fait : fichier CSV (séparateur ; ou , BOM et guillemets gérés), en-têtes reconnus (nom, prix d’achat, prix de vente, quantité, seuil, téléphone, adresse), aperçu avant fusion. Les noms existants sont mis à jour, le stock passe par un mouvement, jamais par écrasement |
 | Mode kiosque vendeur | Fait, testé en local pour la sortie : réglage par appareil qui masque l’en-tête des réglages et bloque les suppressions ; déconnexion après 5 minutes sans activité ; sortie par trois appuis sur le logo avec le mot de passe du compte (401 mauvais mot de passe, 200 bon mot de passe, 403 origine étrangère) |
-| Alerte de vente hors horaires | Fait, testé en local : horaires d’ouverture réglables, carte « Ventes hors horaires » chez le patron, ligne au journal, et endpoint qui prévient le patron par SMS et/ou e-mail quand un fournisseur est branché (sans fournisseur : 200, envoi à faux) |
+| Alerte de vente hors horaires | Fait, testé en local : horaires d’ouverture réglables (réglage réservé au patron, le serveur garde les siens), carte « Ventes hors horaires » chez le patron, ligne au journal, et endpoint qui prévient le patron par SMS et/ou e-mail quand un fournisseur est branché (sans fournisseur : 200, envoi à faux). Le serveur relit la vente et les horaires enregistrés au lieu de croire l’appareil, ne part qu’une fois par vente (réessai : `duplicate`), et répond 404 pour une vente inconnue, 409 si le patron a désactivé l’alerte. Contrôlé en local : 14/14 |
 | Relance d’une facture par SMS ou e-mail | Fait, testé en local pour les refus : bouton à côté de WhatsApp quand l’envoi est branché ; le serveur construit le texte depuis la facture enregistrée (ni numéro ni montant choisis par le navigateur), 20 relances par heure. Sans fournisseur : 503 ; anonyme : 401 |
 | Rappels automatiques par SMS ou e-mail | Fait : option séparée dans Relances, mêmes jours et heures que la liste WhatsApp, cinq factures au plus par déclenchement, e-mail en relais quand il n’y a pas de numéro |
 | Limites et sécurité | Fait, testé : 20 échecs de connexion par 15 minutes et par adresse, 20 inscriptions et 30 demandes de mot de passe par heure, en-têtes `x-frame-options`, `x-content-type-options`, `referrer-policy` et `permissions-policy` présents sur le site |
@@ -480,7 +480,12 @@ et signale les échecs d'envoi SMS.
    de bord consolidé) : non commencé. C'est une refonte du modèle de données
    (l'état, les vendeurs et la sauvegarde sont aujourd'hui liés à un seul
    propriétaire), à traiter comme un lot à part avec migration et isolement
-   vérifiés, pas comme un réglage.
+   vérifiés, pas comme un réglage. Le plan de découpage (tables, routes,
+   migration, phases, risques, critères d'acceptation) est écrit dans
+   l'artifact « Pistes de suivi — Assistant Commercial ».
+9. Pistes de suite (imprimante thermique, scan de code-barres, inventaire
+   tournant, commandes fournisseur, catalogue WhatsApp, verrouillage par
+   code) : idées seulement, listées dans le même artifact, aucune n'est codée.
 
 ## Dépôt GitHub
 

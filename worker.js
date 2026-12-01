@@ -1028,6 +1028,23 @@ function permViolation(stored, mine, perms, viewerId = '') {
   return null;
 }
 
+/* Réglages de l'alerte hors horaires : le patron les garde. Un vendeur peut
+   envoyer son état, mais ces trois valeurs sont remises à celles du patron
+   avant écriture, sinon il suffirait de décocher l'alerte pour la taire. */
+function keepOwnerSettings(storedText, incomingText) {
+  let stored;
+  let incoming;
+  try { stored = JSON.parse(storedText || '{}'); incoming = JSON.parse(incomingText || '{}'); } catch { return incomingText; }
+  if (!stored || !incoming || typeof incoming !== 'object') return incomingText;
+  const a = (stored && stored.settings) || {};
+  incoming.settings = Object.assign({}, incoming.settings || {});
+  for (const k of ['hoursAlert', 'openFrom', 'openTo']) {
+    if (k in a) incoming.settings[k] = a[k];
+    else delete incoming.settings[k];
+  }
+  return JSON.stringify(incoming);
+}
+
 /* Identité renvoyée au client : le rôle et les droits doivent être connus dès
    la connexion, sinon un vendeur est traité comme patron jusqu'au rechargement. */
 function publicUser(u) {
@@ -2958,12 +2975,27 @@ async function api(request, env, url, ctx) {
     const row = await env.DB.prepare('SELECT json FROM state WHERE user_id = ?').bind(ownerId).first();
     let st = {};
     try { st = JSON.parse((row && row.json) || '{}'); } catch { st = {}; }
-    const price = Math.max(0, Math.round(Number(body.total) || 0));
+    /* Garde-fous : l'alerte ne part que si le patron l'a activée, et les
+       horaires lus sont ceux enregistrés, jamais ceux envoyés par l'appareil.
+       Une vente qui n'existe pas dans la boutique ne déclenche rien. */
+    const s = (st && st.settings) || {};
+    if (!s.hoursAlert) return json({ error: 'off' }, 409);
+    const saleId = String(body.saleId || '').slice(0, 64);
+    if (!saleId) return json({ error: 'sale' }, 400);
+    const sale = (Array.isArray(st.sales) ? st.sales : []).find((x) => x && String(x.id) === saleId);
+    if (!sale) return json({ error: 'notfound' }, 404);
+    /* Une seule alerte par vente, même si l'appareil réessaie après une
+       coupure réseau. */
+    if (await blocked(env, 'hoursale:' + ownerId + ':' + saleId, 1)) {
+      return json({ ok: true, duplicate: true, sms: false, mail: false });
+    }
+    await tooMany(env, 'hoursale:' + ownerId + ':' + saleId, 1, 86400000);
+    const price = Math.max(0, Math.round(Number(sale.total) || 0));
     const shop = String(st.shop || '').slice(0, 60);
     const at = /^\d{2}:\d{2}$/.test(String(body.time || '')) ? String(body.time) : '--:--';
-    const from = Math.max(0, Math.min(23, Math.round(Number(body.from) || 0)));
-    const to = Math.max(0, Math.min(23, Math.round(Number(body.to) || 0)));
-    const cur = String((st.settings && st.settings.currency) || 'FCFA');
+    const from = Math.max(0, Math.min(23, Math.round(Number(s.openFrom) || 0)));
+    const to = Math.max(0, Math.min(23, Math.round(Number(s.openTo) || 0)));
+    const cur = String(s.currency || 'FCFA');
     const text = `Assistant Commercial : vente de ${price} ${cur} a ${at}, hors des horaires (${from}h-${to}h). Boutique ${shop}`.replace(/\s+/g, ' ').slice(0, 300);
     await tooMany(env, 'hours:' + ownerId, 6, 60 * 60000);
     const owner = await env.DB.prepare('SELECT email, phone FROM users WHERE id = ?').bind(ownerId).first();
@@ -3186,7 +3218,7 @@ async function api(request, env, url, ctx) {
     }
     /* Le vendeur envoie un état où les valeurs sensibles sont vides : on
        remet celles du patron avant d'écrire. */
-    const payload = user.ownerId && row ? restoreMasked(row.json, rawPayload) : rawPayload;
+    const payload = user.ownerId && row ? keepOwnerSettings(row.json, restoreMasked(row.json, rawPayload)) : rawPayload;
     /* La version écrasée est conservée avant écriture : c'est le filet de
        sécurité si une synchronisation remplace un état par erreur. */
     if (row && row.json !== payload) await rememberState(env, dataOwner(user), row.rev, row.json, row.updated);

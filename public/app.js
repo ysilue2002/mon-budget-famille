@@ -2325,7 +2325,7 @@ function outsideAt(when, st) {
   const from = Math.max(0, Math.min(23, Math.round(Number(s.openFrom) || 0)));
   const to = Math.max(0, Math.min(23, Math.round(Number(s.openTo) || 0)));
   if (from === to) return false;
-  const d = when instanceof Date ? when : new Date();
+  const d = when && typeof when.getHours === 'function' ? when : new Date();
   const h = d.getHours();
   return from < to ? (h < from || h >= to) : (h < from && h >= to);
 }
@@ -2334,10 +2334,11 @@ function hoursAlertFor(sale) {
   const h = new Date().getHours();
   logAct('hours', T('hoursLogLabel'), Number(sale.total) || 0);
   saveDB(false);
+  if (!sale.id) return;
+  /* Le serveur relit la vente et les horaires enregistrés : il ne fait pas
+     confiance au montant ni aux heures envoyés par l'appareil. */
   api('/api/alerts/hours', 'POST', {
-    total: Number(sale.total) || 0,
-    from: Number(db.settings.openFrom) || 0,
-    to: Number(db.settings.openTo) || 0,
+    saleId: sale.id,
     time: String(h).padStart(2, '0') + ':00',
   }).catch(() => {});
 }
@@ -3698,14 +3699,17 @@ function settingsModal() {
     <label>${T('autoRemindEvery')}</label><select id="setArEvery"><option value="jour" ${(db.settings.autoRemindEvery || 'jour') === 'jour' ? 'selected' : ''}>${T('everyDay')}</option><option value="semaine" ${db.settings.autoRemindEvery === 'semaine' ? 'selected' : ''}>${T('everyWeek')}</option></select>
     <label>${T('autoRemindWeekday')}</label><select id="setArWeekday">${[1, 2, 3, 4, 5, 6, 7].map((n) => `<option value="${n}" ${n === (Math.round(Number(db.settings.autoRemindWeekday)) || 1) ? 'selected' : ''}>${weekdayName(n)}</option>`).join('')}</select>
     <label>${T('autoRemindHour')}</label><select id="setArHour">${hoursList().map((h) => `<option value="${h}" ${h === autoHourOf(db.settings) ? 'selected' : ''}>${h}:00</option>`).join('')}</select>
-    <label style="display:flex;gap:10px;align-items:center;margin-top:12px"><input type="checkbox" id="setHoursAlert" ${db.settings.hoursAlert ? 'checked' : ''} style="width:auto"><span>${T('hoursAlert')}</span></label>
-    <p class="hint">${T('hoursAlertHint')}</p>
-    <label>${T('openHours')}</label>
-    <div class="row" style="padding:0"><select id="setOpenFrom" style="flex:1">${[...Array(24).keys()].map((h) => `<option value="${h}" ${h === (Number(db.settings.openFrom) || 0) ? 'selected' : ''}>${String(h).padStart(2, '0')}:00</option>`).join('')}</select><select id="setOpenTo" style="flex:1">${[...Array(24).keys()].map((h) => `<option value="${h}" ${h === (Number(db.settings.openTo) || 0) ? 'selected' : ''}>${String(h).padStart(2, '0')}:00</option>`).join('')}</select></div>
     ${reminderReady() ? `<label style="display:flex;gap:10px;align-items:center;margin-top:12px"><input type="checkbox" id="setAutoSms" ${db.settings.autoSms ? 'checked' : ''} style="width:auto"><span>${T('autoSms')}</span></label>
     <p class="hint">${T('autoSmsHint')}</p>` : ''}
     <p class="hint">${T('smsUnavailable')}</p>
     ${adsConfigured() ? `<label style="display:flex;gap:10px;align-items:center;margin-top:12px"><input type="checkbox" id="setAds" ${db.settings.ads ? 'checked' : ''} style="width:auto"><span>${T('ads')}</span></label>` : ''}
+    </details>
+    <details data-owner><summary>${T('openHours')}</summary>
+    <label style="display:flex;gap:10px;align-items:center;margin-top:12px"><input type="checkbox" id="setHoursAlert" ${db.settings.hoursAlert ? 'checked' : ''} style="width:auto"><span>${T('hoursAlert')}</span></label>
+    <p class="hint">${T('hoursAlertHint')}</p>
+    <label>${T('openHours')}</label>
+    <div class="row" style="padding:0"><select id="setOpenFrom" style="flex:1">${[...Array(24).keys()].map((h) => `<option value="${h}" ${h === (Number(db.settings.openFrom) || 0) ? 'selected' : ''}>${String(h).padStart(2, '0')}:00</option>`).join('')}</select><select id="setOpenTo" style="flex:1">${[...Array(24).keys()].map((h) => `<option value="${h}" ${h === (Number(db.settings.openTo) || 0) ? 'selected' : ''}>${String(h).padStart(2, '0')}:00</option>`).join('')}</select></div>
+    <p class="hint">${T('hoursOwnerOnly')}</p>
     </details>
     <details><summary>${T('secPrivacy')}</summary>
     <p class="hint">${T('cookieCurrent')} : <b id="ckState">—</b></p>

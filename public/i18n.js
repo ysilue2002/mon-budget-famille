@@ -303,7 +303,7 @@ const I18N = { fr: {
     remindSms: 'Relancer par SMS/e-mail', smsNotReady: 'L’envoi par SMS ou e-mail n’est pas encore branché.', smsSent: 'Relance envoyée.', smsFail: 'La relance n’est pas partie.',
     autoSms: 'Relances automatiques par SMS ou e-mail', autoSmsHint: 'Aux mêmes jours et heures que la relance WhatsApp, jusqu’à 5 factures en retard. Un SMS coûte chez le fournisseur ; l’e-mail prend le relais quand il n’y a pas de numéro.',
     hoursAlert: 'M’alerter si une vente est enregistrée hors horaires', hoursAlertHint: 'Le patron reçoit un SMS et/ou un e-mail quand l’envoi est branché ; sinon la vente apparaît dans « Ventes hors horaires ».',
-    openHours: 'Horaires d’ouverture', hoursTitle: 'Ventes hors horaires', hoursTag: 'hors horaires',
+    openHours: 'Horaires d’ouverture', hoursOwnerOnly: 'Réglage réservé au patron : le serveur conserve ses horaires.', hoursTitle: 'Ventes hors horaires', hoursTag: 'hors horaires',
     hoursSeenHint: 'Ces ventes ont été enregistrées en dehors des horaires réglés.', hoursLogLabel: 'Vente hors horaires',
     country: 'Pays', city: 'Ville', district: 'Quartier', address: 'Adresse',
     currency: 'Monnaie', currencyAuto: 'déduite automatiquement du pays',

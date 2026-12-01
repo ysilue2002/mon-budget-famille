@@ -300,7 +300,7 @@ I18N.en = {
     remindSms: 'Remind by SMS/e-mail', smsNotReady: 'Sending by SMS or e-mail is not enabled yet.', smsSent: 'Reminder sent.', smsFail: 'The reminder could not be sent.',
     autoSms: 'Automatic reminders by SMS or e-mail', autoSmsHint: 'Same days and hours as the WhatsApp reminder, up to 5 overdue invoices. An SMS is billed by the provider; e-mail takes over when there is no number.',
     hoursAlert: 'Alert me when a sale is recorded outside opening hours', hoursAlertHint: 'The owner gets an SMS and/or e-mail when sending is enabled; otherwise the sale appears under “Sales outside hours”.',
-    openHours: 'Opening hours', hoursTitle: 'Sales outside hours', hoursTag: 'outside hours',
+    openHours: 'Opening hours', hoursOwnerOnly: 'Owner setting: the server keeps the owner’s hours.', hoursTitle: 'Sales outside hours', hoursTag: 'outside hours',
     hoursSeenHint: 'These sales were recorded outside the set hours.', hoursLogLabel: 'Sale outside hours',
     country: 'Country', city: 'City', district: 'District', address: 'Address',
     currency: 'Currency', currencyAuto: 'set automatically from the country',
