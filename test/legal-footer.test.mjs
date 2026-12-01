@@ -81,6 +81,19 @@ test('les liens du pied de page restent à toucher à 44 px', () => {
     }
 });
 
+test('les liens écrits dans le texte restent à toucher à 44 px', () => {
+    for (const file of LEGAL) {
+        const rule = rulesOf(file).find((item) => item.selectors.some((selector) => selector.includes('href^="mailto"')));
+        assert.ok(rule, `${file} : aucun réglage pour le lien e-mail écrit dans le texte`);
+        const height = pixels(declaration(rule.body, 'min-height'));
+        assert.ok(height >= 44, `${file} : lien écrit dans le texte à ${height || 0} px de haut, il faut 44 px`);
+        assert.ok(
+            rule.selectors.some((selector) => selector.includes('wa.me')),
+            `${file} : le lien WhatsApp écrit dans le texte n’a pas le même réglage`,
+        );
+    }
+});
+
 test('le lien du logo reste à toucher à 44 px', () => {
     for (const file of LEGAL) {
         const brand = rulesOf(file).filter((rule) => rule.selectors.includes('.brand'));

@@ -39,8 +39,11 @@ const LEGAL = [
     ['/conditions-ar', 'ar', 'rtl'],
 ];
 
-/* Le pied de page doit rester lisible : liens de 44 px, texte de 16 px. */
+/* Le pied de page doit rester lisible : liens de 44 px, texte de 16 px.
+   Même hauteur pour le lien du logo et les liens e-mail/WhatsApp du texte. */
 const FOOTER = 'footer a{display:inline-flex;align-items:center;min-height:44px';
+const BRAND = 'min-height:44px;font-weight:800';
+const TEXT_LINK = 'a[href^="mailto"], a[href^="https://wa.me"]{display:inline-flex;align-items:center;min-height:44px';
 
 let failures = 0;
 let checks = 0;
@@ -119,6 +122,8 @@ async function pages() {
             `HTTP ${response.status} · ${html.includes(tag) && !wrongWay ? lang + '/' + dir : 'langue ou sens absent'}`,
         );
         check(`pied de page ${url}`, html.includes(FOOTER), html.includes(FOOTER) ? '16 px, liens de 44 px' : 'pied de page trop petit');
+        check(`lien du logo ${url}`, html.includes(BRAND), html.includes(BRAND) ? '44 px' : 'logo trop petit');
+        check(`liens du texte ${url}`, html.includes(TEXT_LINK), html.includes(TEXT_LINK) ? '44 px' : 'liens du texte trop petits');
     }
 
     const missing = await get('/page-inexistante', { headers: { accept: 'text/html' } });
@@ -127,6 +132,11 @@ async function pages() {
         'page inconnue',
         missing.status === 404 && missingHtml.includes('Page introuvable'),
         'HTTP ' + missing.status,
+    );
+    check(
+        'pied de page 404',
+        missingHtml.includes(FOOTER),
+        missingHtml.includes(FOOTER) ? '16 px, lien de 44 px' : 'pied de page trop petit',
     );
 
     const map = await get('/sitemap.xml');
