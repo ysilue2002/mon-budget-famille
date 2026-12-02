@@ -33,6 +33,9 @@
       shops.set(id, shop && shop !== who ? `${shop} · ${who}` : who);
     }
     for (const [id, label] of shops) out.push({ id, label });
+    /* Boutiques classées par nom : le sélecteur est plus facile à parcourir,
+       surtout quand plusieurs comptes partagent le même nom de boutique. */
+    out.sort((a, b) => String(a.label || '').localeCompare(String(b.label || ''), 'fr', { sensitivity: 'base' }));
     return out;
   }
 

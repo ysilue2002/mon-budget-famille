@@ -1381,6 +1381,20 @@
           tables[t] = list.filter((r) => r && typeof r === 'object' && (t === 'users' ? String(r.id || '') === only : String(r.user_id || '') === only));
         }
       }
+      /* Avertissement avant l'envoi : la restauration remplace les données
+         métier de même identifiant. On demande une confirmation explicite,
+         avec le détail de ce qui va être envoyé. */
+      const sel = document.getElementById('restoreShop');
+      const scopeLabel = only
+        ? `la boutique « ${sel.options[sel.selectedIndex] ? sel.options[sel.selectedIndex].textContent : only} »`
+        : 'toutes les boutiques du fichier';
+      const totalRows = Object.values(tables).reduce((acc, list) => acc + (Array.isArray(list) ? list.length : 0), 0);
+      if (!window.confirm(`Restaurer ${scopeLabel} (${totalRows} ligne(s)) ?\n\nLes données métier existantes de même identifiant seront remplacées. Les sessions, blocages, réglages et journaux ne sont pas touchés.\n\nContinuer ?`)) {
+        btn.disabled = false;
+        msg.className = 'hint';
+        msg.textContent = 'Restauration annulée.';
+        return;
+      }
       const r = await fetch('/api/admin/restore', {
         method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ confirm, tables }),

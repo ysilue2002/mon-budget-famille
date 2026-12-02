@@ -57,8 +57,10 @@ réinstaller un mot de passe d'administration, une session ou lever un blocage.
 1. choisissez le fichier : la liste **Boutique (facultatif)** se remplit avec les
    boutiques du fichier (nom de la boutique et compte) ;
 2. laissez « Toutes les boutiques du fichier » pour tout reprendre, ou choisissez
-   une boutique ;
-3. écrivez `RESTAURER`, puis cliquez **Restaurer ce fichier**.
+   une boutique (la liste est classée par nom) ;
+3. écrivez `RESTAURER`, puis cliquez **Restaurer ce fichier** ;
+4. un dernier avertissement résume ce qui va être envoyé (boutique ou fichier
+   entier, nombre de lignes) avant l'envoi.
 
 Seules les lignes de cette boutique partent au serveur (compte, état, documents,
 paiements) : les autres boutiques du fichier ne sont pas touchées. Pour revenir à

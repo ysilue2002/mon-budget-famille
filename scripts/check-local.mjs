@@ -298,6 +298,9 @@ async function audience() {
         shopLabel('check-noshop') === 'sans-boutique@local.test', shopLabel('check-noshop') || 'absente');
     check('liste des boutiques · deux comptes, un nom',
         shopLabel('check-sameshop') === 'test · meme-boutique@local.test', shopLabel('check-sameshop') || 'absente');
+    check('liste des boutiques · classées par nom',
+        shopList.map((shop) => shop.id).join(',') === shopList.slice().sort((a, b) => String(a.label).localeCompare(String(b.label), 'fr', { sensitivity: 'base' })).map((shop) => shop.id).join(','),
+        shopList.map((shop) => shop.label).join(' | ') || '—');
     const shopScript = await fetch(`${BASE}/restore-shops.js`);
     check('liste des boutiques · script servi',
         shopScript.status === 200 && /javascript/.test(shopScript.headers.get('content-type') || ''),
