@@ -310,6 +310,12 @@
         <p class="hint" id="adminCodeMsg"></p>
       </div>
       <div class="card">
+        <h3>Sauvegarde des données</h3>
+        <p class="hint" style="margin-top:0">Télécharge un instantané de la base (comptes, boutiques, factures, paiements, bans, journaux) au format JSON. Rien n’est modifié : le fichier se garde sur votre ordinateur, et une restauration reste une décision manuelle.</p>
+        <button class="btn" id="backupGo" type="button">Télécharger une sauvegarde</button>
+        <p class="hint" id="backupMsg"></p>
+      </div>
+      <div class="card">
         <h3>Taille des tables</h3>
         <div id="healthTables"><p class="empty">—</p></div>
         <p class="hint" id="healthPurge"></p>
@@ -1271,6 +1277,36 @@
     }
   }
   document.getElementById('healthReload').onclick = () => loadHealth(true);
+
+  /* Sauvegarde : le navigateur reçoit le fichier tel quel et le range dans
+     « Téléchargements ». Aucune écriture, aucune restauration automatique. */
+  document.getElementById('backupGo').addEventListener('click', async () => {
+    const btn = document.getElementById('backupGo');
+    const msg = document.getElementById('backupMsg');
+    btn.disabled = true;
+    msg.className = 'hint';
+    msg.textContent = 'Préparation…';
+    try {
+      const r = await fetch('/api/admin/export?type=backup', { credentials: 'same-origin', cache: 'no-store' });
+      if (r.status === 401) { showLogin('Votre session a expiré. Entrez le code à nouveau.'); return; }
+      if (!r.ok) throw new Error();
+      const text = await r.text();
+      const name = (String(r.headers.get('content-disposition') || '').match(/filename="([^"]+)"/) || [])[1] || 'sauvegarde.json';
+      const link = document.createElement('a');
+      link.href = URL.createObjectURL(new Blob([text], { type: 'application/json' }));
+      link.download = name;
+      document.body.appendChild(link);
+      link.click();
+      setTimeout(() => { URL.revokeObjectURL(link.href); link.remove(); }, 4000);
+      const d = JSON.parse(text);
+      const parts = Object.entries(d.counts || {}).map(([t, n]) => `${t} ${num(n)}`).join(' · ');
+      msg.className = 'hint ok';
+      msg.textContent = `Sauvegarde téléchargée : ${parts}.`;
+    } catch {
+      msg.className = 'hint err';
+      msg.textContent = 'Sauvegarde impossible. Réessayez.';
+    } finally { btn.disabled = false; }
+  });
 
   /* Purge manuelle : même travail que l'entretien quotidien, déclenché tout
      de suite après une vague d'essais ratés. */

@@ -189,6 +189,16 @@ async function audience() {
     check('connexion admin (base de test)', login.status === 200 && !!jar, 'HTTP ' + login.status);
     if (!jar) return;
 
+    /* Sauvegarde : fermée sans session, et un fichier daté quand on est entré. */
+    const anonymous = await fetch(`${BASE}/api/admin/export?type=backup`);
+    check('sauvegarde fermée sans session', anonymous.status === 401, 'HTTP ' + anonymous.status);
+    const backup = await fetch(`${BASE}/api/admin/export?type=backup`, { headers: { cookie: jar } });
+    const dump = backup.ok ? await backup.json().catch(() => null) : null;
+    check('sauvegarde téléchargeable', backup.status === 200 && !!dump && !!dump.counts && Array.isArray(dump.tables?.users),
+        `HTTP ${backup.status} · ${Array.isArray(dump?.tables?.users) ? dump.tables.users.length : 0} compte(s)`);
+    check('sauvegarde nommée en pièce jointe', /filename="sauvegarde-/.test(backup.headers.get('content-disposition') || ''),
+        backup.headers.get('content-disposition') || 'en-tête absent');
+
     const health = async () => {
         /* ?fresh=1 : deux lectures rapprochées doivent voir la base, pas la
            réponse de dix secondes gardée en mémoire. */

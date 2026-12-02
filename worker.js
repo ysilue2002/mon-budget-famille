@@ -2488,7 +2488,40 @@ async function api(request, env, url, ctx) {
   /* Export comptable : deux fichiers, paiements et journal. Le BOM et les
      guillemets sont posés dans csvOf pour qu'Excel ne casse rien. */
   if (path === '/api/admin/export' && request.method === 'GET') {
-    const kind = url.searchParams.get('type') === 'log' ? 'log' : 'payments';
+    const type = url.searchParams.get('type');
+    /* Sauvegarde complète : un instantané JSON des tables qui comptent, pour
+       pouvoir revenir en arrière à la main si la base se perd ou se modifie
+       par erreur. Rien n'est écrit ici et aucune restauration n'est
+       automatique : le fichier se garde sur l'ordinateur, hors de
+       l'application. Chaque table est plafonnée ; les comptes réels restent
+       affichés à côté des lignes exportées. */
+    if (type === 'backup') {
+      const now = Date.now();
+      const cap = 20000;
+      const tables = ['users', 'state', 'public_docs', 'payments', 'app_config', 'ip_bans', 'login_locks', 'admin_log', 'installs', 'visits'];
+      const dump = {};
+      const counts = {};
+      for (const table of tables) {
+        try {
+          const rows = await env.DB.prepare(`SELECT * FROM ${table} LIMIT ${cap}`).all();
+          const data = Array.isArray(rows.results) ? rows.results : [];
+          const total = await env.DB.prepare(`SELECT COUNT(*) AS n FROM ${table}`).first();
+          dump[table] = data;
+          counts[table] = Number(total && total.n) || data.length;
+        } catch {
+          dump[table] = [];
+          counts[table] = 0;
+        }
+      }
+      await adminLog(env, admin.email, 'export', 'sauvegarde', `${tables.length} table(s) · JSON`);
+      /* Un nom daté : deux sauvegardes ne s'écrasent pas dans le dossier. */
+      const stamp = new Date(now).toISOString().replace(/[:.]/g, '-');
+      return json({ at: new Date(now).toISOString(), counts, tables: dump }, 200, {
+        'content-disposition': `attachment; filename="sauvegarde-${stamp}.json"`,
+        'x-robots-tag': 'noindex',
+      });
+    }
+    const kind = type === 'log' ? 'log' : 'payments';
     /* Un export sort des données personnelles du serveur : il laisse une
        trace, écrite avant la lecture pour figurer dans le fichier du journal. */
     await adminLog(env, admin.email, 'export', kind === 'log' ? 'journal' : 'paiements', 'CSV téléchargé');
