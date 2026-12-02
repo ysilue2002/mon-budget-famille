@@ -2514,6 +2514,11 @@ async function api(request, env, url, ctx) {
         }
       }
       await adminLog(env, admin.email, 'export', 'sauvegarde', `${tables.length} table(s) · JSON`);
+      /* Le fichier ne peut pas prouver qu'une sauvegarde existe : la date est
+         donc gardée en base, pour que Santé rappelle d'en faire une. */
+      await env.DB.prepare("INSERT OR REPLACE INTO app_config (key, value) VALUES ('backupAt', ?)")
+        .bind(String(now)).run().catch(() => {});
+      dropHealthCache();
       /* Un nom daté : deux sauvegardes ne s'écrasent pas dans le dossier. */
       const stamp = new Date(now).toISOString().replace(/[:.]/g, '-');
       return json({ at: new Date(now).toISOString(), counts, tables: dump }, 200, {
@@ -2580,8 +2585,32 @@ async function api(request, env, url, ctx) {
       /* Par quarante : un lot trop gros est refusé par la base, et un lot
          perdu ne doit pas emporter tout le fichier. */
       for (let i = 0; i < rows.length; i += 40) {
+        let chunk = rows.slice(i, i + 40);
+        /* Un e-mail ne peut appartenir qu'à un compte. Si un autre compte l'a
+           pris depuis la sauvegarde, REPLACE effacerait celui-là sans rien
+           dire : la ligne est ignorée, le fichier ne supprime jamais un
+           compte. */
+        if (table === 'users' && chunk.length) {
+          const mails = chunk.map((r) => (r && typeof r === 'object' ? String(r.email || '').trim().toLowerCase() : '')).filter(Boolean);
+          if (mails.length) {
+            const taken = {};
+            try {
+              const q = await env.DB.prepare(`SELECT id, email FROM users WHERE email IN (${mails.map(() => '?').join(',')})`).bind(...mails).all();
+              for (const x of q.results || []) taken[String(x.email || '').trim().toLowerCase()] = String(x.id || '');
+            } catch { /* lecture refusée : on reprend le fichier tel quel */ }
+            chunk = chunk.filter((r) => {
+              const mail = String(r.email || '').trim().toLowerCase();
+              const owner = mail ? taken[mail] : '';
+              if (owner && owner !== String(r.id || '')) {
+                errors.push(`users: e-mail ${mail} déjà pris, ligne ignorée`);
+                return false;
+              }
+              return true;
+            });
+          }
+        }
         const stmts = [];
-        for (const row of rows.slice(i, i + 40)) {
+        for (const row of chunk) {
           if (!row || typeof row !== 'object' || Array.isArray(row)) continue;
           /* Les noms de colonnes viennent du fichier : un identifiant simple
              seulement, jamais de SQL recopié tel quel. */
@@ -2672,7 +2701,7 @@ async function api(request, env, url, ctx) {
     add('log', "SELECT date(at / 1000, 'unixepoch') AS day, action, COUNT(*) AS n FROM security_log WHERE at > ? AND action IN ('login','login-fail','totp-fail') GROUP BY day, action", now - 29 * 86400000);
     add('visitDays', 'SELECT day, SUM(hits) AS n FROM visits WHERE day >= ? GROUP BY day ORDER BY day', since30);
     add('visitTop', 'SELECT path, SUM(hits) AS n FROM visits WHERE day >= ? GROUP BY path ORDER BY n DESC LIMIT 5', since30);
-    add('config', "SELECT key, value FROM app_config WHERE key IN ('purgeAt', 'adminCodeRotatedAt')");
+    add('config', "SELECT key, value FROM app_config WHERE key IN ('purgeAt', 'adminCodeRotatedAt', 'backupAt')");
     add('biggest', "SELECT length(json) AS n, COALESCE(json_extract(json,'$.shop'), '') AS shop FROM state ORDER BY n DESC LIMIT 1");
     add('locks', 'SELECT who, fails, until FROM login_locks WHERE until > ? ORDER BY until DESC LIMIT 10', now);
     add('bans', 'SELECT ip, until, note, actor FROM ip_bans WHERE until > ? ORDER BY until DESC LIMIT 50', now);
@@ -2753,6 +2782,7 @@ async function api(request, env, url, ctx) {
       loginStats: { ok: ok30, fail: fail30, rate: loginFailRate(ok30, fail30) },
       biggest: { shop: String((bigRow && bigRow.shop) || ''), bytes: Number(bigRow && bigRow.n) || 0 },
       purgeAt: Number(cfgValue('purgeAt')) || 0,
+      backupAt: Number(cfgValue('backupAt')) || 0,
       codeRotatedAt: Number(cfgValue('adminCodeRotatedAt')) || 0,
       mail: !!env.RESEND_API_KEY,
       mailFrom: env.MAIL_FROM ? String(env.MAIL_FROM) : '',

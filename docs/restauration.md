@@ -54,14 +54,36 @@ réinstaller un mot de passe d'administration, une session ou lever un blocage.
 
 ## 5. Restaurer une seule boutique
 
-Le fichier contient toutes les boutiques. Pour n'en reprendre qu'une :
+1. choisissez le fichier : la liste **Boutique (facultatif)** se remplit avec les
+   boutiques du fichier (nom de la boutique et compte) ;
+2. laissez « Toutes les boutiques du fichier » pour tout reprendre, ou choisissez
+   une boutique ;
+3. écrivez `RESTAURER`, puis cliquez **Restaurer ce fichier**.
 
-1. ouvrez le JSON dans un éditeur de texte ;
-2. dans `tables`, ne gardez que la ligne voulue de `users` **et** la ligne de `state`
-   qui porte le même `user_id` (faites une copie du fichier avant) ;
-3. envoyez ce fichier réduit : les autres boutiques ne sont pas touchées.
+Seules les lignes de cette boutique partent au serveur (compte, état, documents,
+paiements) : les autres boutiques du fichier ne sont pas touchées. Pour revenir à
+« toutes », rouvrez le fichier ou remettez la liste sur la première ligne.
 
-## 6. Limites
+## 5 bis. Un e-mail déjà pris
+
+Un compte se reconnaît par son e-mail, qui est unique. Si, depuis la sauvegarde,
+un autre compte a pris l'adresse d'un compte du fichier, la ligne est **ignorée** :
+le message l'indique (`users: e-mail … déjà pris, ligne ignorée`) et le compte
+actuel n'est jamais supprimé. Le reste du fichier revient normalement — sans
+cette ligne de compte, donc sans sa boutique. Vérifiez alors dans **Comptes**
+quelle adresse est en place avant de réessayer.
+
+## 6. Rappel de sauvegarde
+
+La carte **Sauvegarde des données** affiche la date du dernier fichier
+téléchargé. Sans sauvegarde depuis la mise en service, ou si la dernière date de
+plus de **30 jours**, la ligne passe en rouge : un fichier trop ancien ne rend pas
+les ventes, les comptes ni les paiements créés depuis.
+
+Aucun rappel ne part par e-mail ni par SMS : c'est un rappel à l'écran, dans la
+page Santé.
+
+## 7. Limites
 
 - Un envoi est plafonné à **2 Mo** : au-delà, découpez la restauration en plusieurs fichiers.
 - Chaque table est lue et reprise à **20 000 lignes** au maximum ; `counts` indique le total réel.
@@ -69,7 +91,7 @@ Le fichier contient toutes les boutiques. Pour n'en reprendre qu'une :
 - La restauration ne remplace pas une sauvegarde régulière : téléchargez un fichier au moins
   une fois par mois et gardez-le hors de l'application.
 
-## 7. Si la connexion admin est perdue
+## 8. Si la connexion admin est perdue
 
 La restauration ne touche pas `app_config`, donc elle ne peut pas rétablir un code admin.
 Voies de secours, dans cet ordre :
@@ -78,7 +100,7 @@ Voies de secours, dans cet ordre :
 2. `ADMIN_CODE` (secret Sites), seulement si aucune empreinte n'a été posée en base ;
 3. avec une session encore ouverte : Santé → « Revenir au code des secrets ».
 
-## 8. Vérifier le mécanisme sans toucher la production
+## 9. Vérifier le mécanisme sans toucher la production
 
 ```bash
 npm run check-local
@@ -86,4 +108,5 @@ npm run check-local
 
 Le contrôle démarre un Wrangler local sur une base de test hors du projet, exporte, puis
 restaure ce même fichier : il vérifie le refus sans confirmation (400), la reprise du
-fichier exporté (200, mêmes comptes) et l'impossibilité de restaurer les réglages.
+fichier exporté (200, mêmes comptes), l'impossibilité de restaurer les réglages, le
+refus d'une ligne dont l'e-mail est déjà pris, et la date de sauvegarde dans Santé.

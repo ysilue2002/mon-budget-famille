@@ -236,6 +236,9 @@ async function audience() {
     const after = await health();
     const now = Number(after.body?.visits?.today);
     check('compteur de visites', now > today, `${today} → ${Number.isFinite(now) ? now : '—'} aujourd’hui`);
+    const withBackup = await health();
+    check('sauvegarde datée dans la santé', Number(withBackup.body?.backupAt) > 0,
+        Number(withBackup.body?.backupAt) ? new Date(Number(withBackup.body.backupAt)).toISOString() : 'aucune date');
 
     /* Une restauration qui n'écrit rien ne prouverait rien : deux lignes
        fabriquées doivent revenir, puis apparaître dans les compteurs. */
@@ -250,6 +253,16 @@ async function audience() {
     check('restauration écrit les lignes',
         seeded.status === 200 && seedBody?.restored?.users === 1 && seedBody?.restored?.state === 1,
         seedBody ? JSON.stringify(seedBody.restored) : 'HTTP ' + seeded.status);
+    /* Un e-mail déjà pris par un autre compte : REPLACE effacerait ce compte.
+       La ligne doit être refusée, et le compte existant rester en place. */
+    const clash = await restorePost({
+        confirm: 'RESTAURER',
+        tables: { users: [{ id: 'check-other', email: 'restore@local.test', phone: null, phone_digits: null, pass: 'x', salt: 'y', created: 1 }] },
+    });
+    const clashBody = clash.ok ? await clash.json().catch(() => null) : null;
+    check('e-mail déjà pris · ligne ignorée',
+        clash.status === 200 && clashBody?.restored?.users === 0 && (clashBody.errors || []).length > 0,
+        clashBody ? JSON.stringify(clashBody.errors) : 'HTTP ' + clash.status);
     const afterRestore = await health();
     check('restauration visible dans la santé', Number(afterRestore.body?.counts?.users) >= 1,
         `${afterRestore.body?.counts?.users} compte(s) après restauration`);

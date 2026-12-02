@@ -314,8 +314,12 @@
         <p class="hint" style="margin-top:0">Télécharge un instantané de la base (comptes, boutiques, factures, paiements, bans, journaux) au format JSON. Rien n’est modifié : le fichier se garde sur votre ordinateur.</p>
         <button class="btn" id="backupGo" type="button">Télécharger une sauvegarde</button>
         <p class="hint" id="backupDataMsg"></p>
+        <p class="hint" id="backupState">—</p>
         <h3 style="margin-top:18px">Restaurer un fichier</h3>
         <p class="hint" style="margin-top:0">Seules les données métier reviennent (comptes, boutiques, documents, paiements) : les lignes du fichier remplacent celles de même identifiant, celles créées depuis restent en place. Sessions, blocages, réglages et journaux ne sont jamais touchés. Téléchargez d’abord une sauvegarde de l’état actuel.</p>
+        <label for="restoreShop">Boutique (facultatif)</label>
+        <select id="restoreShop" disabled><option value="">Toutes les boutiques du fichier</option></select>
+        <p class="hint" style="margin-top:0">Une seule boutique : ses lignes seulement reviennent, les autres boutiques du fichier sont laissées de côté.</p>
         <label for="restoreFile">Fichier de sauvegarde (.json)</label>
         <input id="restoreFile" type="file" accept="application/json,.json">
         <label for="restoreConfirm">Pour confirmer, écrivez RESTAURER</label>
@@ -1246,6 +1250,17 @@
         ? `Dernier changement le ${when(codeAt)}. L’ancien code ne marche plus.`
         : 'Code d’origine (secret ADMIN_CODE) : jamais changé depuis l’application.';
       const purge = Number(d.purgeAt) || 0;
+      const backupAt = Number(d.backupAt) || 0;
+      const backupDays = backupAt ? Math.floor((Date.now() - backupAt) / 86400000) : 0;
+      const backupEl = document.getElementById('backupState');
+      if (backupEl) {
+        backupEl.className = !backupAt || backupDays >= 30 ? 'hint err' : 'hint ok';
+        backupEl.textContent = !backupAt
+          ? 'Aucune sauvegarde depuis la mise en service : téléchargez-en une, c’est votre seul retour en arrière.'
+          : backupDays <= 0
+            ? `Dernière sauvegarde aujourd’hui · ${when(backupAt)}.`
+            : `Dernière sauvegarde il y a ${num(backupDays)} jour(s) · ${when(backupAt)}.${backupDays >= 30 ? ' Téléchargez-en une nouvelle : un fichier ancien ne rend pas ce qui a été créé depuis.' : ''}`;
+      }
       document.getElementById('healthPurge').textContent = purge
         ? `Dernier entretien le ${when(purge)}. Les sessions expirent au plus tard ${num(d.sessionMaxDays)} jours après leur ouverture.`
         : `Entretien pas encore passé : il se lance à la prochaine requête de l’application. Sessions fermées au plus tard ${num(d.sessionMaxDays)} jours après leur ouverture.`;
@@ -1316,6 +1331,42 @@
     } finally { btn.disabled = false; }
   });
 
+  /* Le fichier reste sur l'ordinateur : il n'est relu ici que pour proposer ses
+     boutiques, avant l'envoi. */
+  document.getElementById('restoreFile').addEventListener('change', async () => {
+    const sel = document.getElementById('restoreShop');
+    const file = document.getElementById('restoreFile').files[0];
+    sel.innerHTML = '<option value="">Toutes les boutiques du fichier</option>';
+    sel.disabled = true;
+    if (!file) return;
+    try {
+      const data = JSON.parse(await file.text());
+      if (!data || typeof data !== 'object' || !data.tables) return;
+      const shops = new Map();
+      const states = new Map();
+      for (const r of Array.isArray(data.tables.state) ? data.tables.state : []) {
+        try {
+          const s = JSON.parse(String(r.json || '{}'));
+          if (s && s.shop) states.set(String(r.user_id || ''), String(s.shop));
+        } catch { /* boutique illisible : l’identifiant suffit */ }
+      }
+      for (const u of Array.isArray(data.tables.users) ? data.tables.users : []) {
+        /* Une ligne de compte peut dater d'avant l'e-mail : le numéro suffit. */
+        const id = String(u.id || '');
+        if (!id) continue;
+        const who = String(u.email || u.phone || id);
+        shops.set(id, `${states.get(id) || who} · ${who}`);
+      }
+      for (const [id, label] of shops) {
+        const opt = document.createElement('option');
+        opt.value = id;
+        opt.textContent = label;
+        sel.appendChild(opt);
+      }
+      sel.disabled = shops.size === 0;
+    } catch { /* fichier illisible : la restauration le dira */ }
+  });
+
   /* Restauration : le fichier choisi est relu ici, puis envoyé au serveur avec
      la confirmation « RESTAURER ». Le serveur ne garde que les données métier
      et laisse sessions, blocages, réglages et journaux en place. */
@@ -1332,9 +1383,20 @@
     try {
       const data = JSON.parse(await file.text());
       if (!data || typeof data !== 'object' || !data.tables) throw new Error('format');
+      const only = document.getElementById('restoreShop').value;
+      /* Une seule boutique : ses lignes seulement partent, le reste du fichier
+         est écarté avant l'envoi. */
+      let tables = data.tables;
+      if (only) {
+        tables = {};
+        for (const [t, list] of Object.entries(data.tables || {})) {
+          if (!Array.isArray(list)) continue;
+          tables[t] = list.filter((r) => r && typeof r === 'object' && (t === 'users' ? String(r.id || '') === only : String(r.user_id || '') === only));
+        }
+      }
       const r = await fetch('/api/admin/restore', {
         method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ confirm, tables: data.tables }),
+        body: JSON.stringify({ confirm, tables }),
       });
       if (r.status === 401) { showLogin('Votre session a expiré. Entrez le code à nouveau.'); return; }
       const d = await r.json().catch(() => ({}));
@@ -1343,9 +1405,10 @@
       const parts = Object.entries(d.restored || {}).map(([t, n]) => `${t} ${num(n)}`).join(' · ');
       msg.className = (d.errors || []).length ? 'hint err' : 'hint ok';
       msg.textContent = (d.errors || []).length
-        ? `Restauration partielle : ${parts}. ${d.errors.join(' ; ')}`
-        : `Restauré : ${parts}.`;
+        ? `${only ? 'Une boutique · ' : ''}Restauration partielle : ${parts}. ${d.errors.join(' ; ')}`
+        : `${only ? 'Une boutique · ' : ''}Restauré : ${parts}.`;
       document.getElementById('restoreConfirm').value = '';
+      document.getElementById('restoreShop').value = '';
       await loadHealth(true);
     } catch (e) {
       msg.className = 'hint err';
