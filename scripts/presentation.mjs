@@ -16,14 +16,38 @@ const PUBLIC = path.join(ROOT, 'public');
 
 export const OG_LOCALES = { fr: 'fr_FR', en: 'en_US', ar: 'ar_SA' };
 
-/* Réécrit les quatre balises qui dépendent de la langue. `lang` inconnu donne
-   le français : un lien abîmé ne doit pas casser l'aperçu. */
+/* Titre et description des deux autres langues. Le français reste écrit dans la
+   page elle-même : une seule source. `lang` inconnu ne traduit rien. */
+export const HEAD = {
+  en: {
+    title: 'Assistant Commercial — your shop in your pocket',
+    description: 'Sell, track your stock, know who owes you money and how much you earn. No notebook, no maths, even without a network.',
+  },
+  ar: {
+    title: 'Assistant Commercial — متجرك في جيبك',
+    description: 'بِع، تابع مخزونك، واعرف من يدين لك بالمال وكم تربح. بلا دفتر، بلا حسابات، وحتى بلا شبكة.',
+  },
+};
+
+/* Réécrit les balises qui dépendent de la langue : langue d'écriture, titre,
+   description, vignette, adresse canonique, aperçu partagé et pied de page.
+   `lang` inconnu donne le français : un lien abîmé ne doit pas casser l'aperçu. */
 export function variant(html, lang) {
   const l = OG_LOCALES[lang] ? lang : 'fr';
   const suffix = l === 'fr' ? '' : '-' + l;
-  return String(html)
+  const head = HEAD[l];
+  let body = String(html);
+  if (head) {
+    body = body
+      .replace(/<title>[^<]*<\/title>/, `<title>${head.title}</title>`)
+      .replace(/(<meta name="description" content=")[^"]*"/, `$1${head.description}"`)
+      .replace(/(<meta property="og:title" content=")[^"]*"/, `$1${head.title}"`)
+      .replace(/(<meta property="og:description" content=")[^"]*"/, `$1${head.description}"`);
+  }
+  return body
     .replace(/<html lang="[^"]*"/, `<html lang="${l}"${l === 'ar' ? ' dir="rtl"' : ''}`)
     .replace(/content="([^"]*)\/og(-en|-ar)?\.jpe?g"/, `content="$1/og${suffix}.jpg"`)
+    .replace(/(<link rel="canonical" href="[^"]*\/)presentation"/, `$1presentation${suffix}"`)
     .replace(/(<meta property="og:locale" content=")[^"]*"/, `$1${OG_LOCALES[l]}"`)
     .replace(/(<meta property="og:url" content="[^"]*\/)presentation(\.html)?"/, `$1presentation${suffix}"`)
     /* Les pages légales existent en trois langues : le pied de page d'une
