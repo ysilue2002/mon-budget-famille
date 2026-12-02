@@ -16,7 +16,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const PORT = Number(process.env.CHECK_PORT || 8796);
@@ -266,6 +266,45 @@ async function audience() {
     const afterRestore = await health();
     check('restauration visible dans la santé', Number(afterRestore.body?.counts?.users) >= 1,
         `${afterRestore.body?.counts?.users} compte(s) après restauration`);
+
+    /* La liste « Boutique (facultatif) » se fabrique avec le script de la page
+       d'administration, à partir d'un vrai export : une ligne par compte (deux
+       comptes d'un même nom restent deux lignes), le nom de la boutique quand
+       le fichier en porte un, l'e-mail sinon. */
+    const shopSeed = await restorePost({
+        confirm: 'RESTAURER',
+        tables: {
+            users: [
+                { id: 'check-noshop', email: 'sans-boutique@local.test', phone: null, phone_digits: null, pass: 'x', salt: 'y', created: 1 },
+                { id: 'check-sameshop', email: 'meme-boutique@local.test', phone: null, phone_digits: null, pass: 'x', salt: 'y', created: 1 },
+            ],
+            state: [{ user_id: 'check-sameshop', json: '{\"shop\":\"test\"}', rev: 1, updated: 1 }],
+        },
+    });
+    check('liste des boutiques · lignes fabriquées', shopSeed.status === 200, 'HTTP ' + shopSeed.status);
+    const shopExport = await fetch(`${BASE}/api/admin/export?type=backup`, { headers: { cookie: jar } });
+    const shopFile = shopExport.ok ? await shopExport.json().catch(() => null) : null;
+    /* Le script servi à la page est importé tel quel : ce n'est pas une copie
+       de la logique, c'est celui que la page d'administration exécute. */
+    await import(pathToFileURL(path.join(ROOT, 'public', 'restore-shops.js')).href);
+    const shopList = globalThis.RestoreShops && typeof globalThis.RestoreShops.list === 'function'
+        ? globalThis.RestoreShops.list(shopFile) : [];
+    const shopLabel = (id) => (shopList.find((shop) => shop.id === id) || {}).label || '';
+    check('liste des boutiques · une ligne par compte', shopList.length === 3,
+        `${shopList.length} boutique(s) · ${shopList.map((shop) => shop.label).join(' | ') || '—'}`);
+    check('liste des boutiques · nom de la boutique',
+        shopLabel('check-restore') === 'test · restore@local.test', shopLabel('check-restore') || 'absente');
+    check('liste des boutiques · compte seul, une fois',
+        shopLabel('check-noshop') === 'sans-boutique@local.test', shopLabel('check-noshop') || 'absente');
+    check('liste des boutiques · deux comptes, un nom',
+        shopLabel('check-sameshop') === 'test · meme-boutique@local.test', shopLabel('check-sameshop') || 'absente');
+    const shopScript = await fetch(`${BASE}/restore-shops.js`);
+    check('liste des boutiques · script servi',
+        shopScript.status === 200 && /javascript/.test(shopScript.headers.get('content-type') || ''),
+        'HTTP ' + shopScript.status);
+    const adminPage = await fetch(`${BASE}/admin`, { headers: { cookie: jar } });
+    check('liste des boutiques · page reliée au script',
+        adminPage.ok && (await adminPage.text()).includes('restore-shops.js'), 'HTTP ' + adminPage.status);
 }
 
 async function main() {

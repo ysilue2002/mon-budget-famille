@@ -446,6 +446,7 @@
   </div>
 </main>
 <div id="toast" role="status" aria-live="polite"></div>
+<script src="restore-shops.js"></script>
 <script>
   const stateBox = document.getElementById('state');
   const dash = document.getElementById('dash');
@@ -1342,28 +1343,14 @@
     try {
       const data = JSON.parse(await file.text());
       if (!data || typeof data !== 'object' || !data.tables) return;
-      const shops = new Map();
-      const states = new Map();
-      for (const r of Array.isArray(data.tables.state) ? data.tables.state : []) {
-        try {
-          const s = JSON.parse(String(r.json || '{}'));
-          if (s && s.shop) states.set(String(r.user_id || ''), String(s.shop));
-        } catch { /* boutique illisible : l’identifiant suffit */ }
-      }
-      for (const u of Array.isArray(data.tables.users) ? data.tables.users : []) {
-        /* Une ligne de compte peut dater d'avant l'e-mail : le numéro suffit. */
-        const id = String(u.id || '');
-        if (!id) continue;
-        const who = String(u.email || u.phone || id);
-        shops.set(id, `${states.get(id) || who} · ${who}`);
-      }
-      for (const [id, label] of shops) {
+      const shops = RestoreShops.list(data);
+      for (const shop of shops) {
         const opt = document.createElement('option');
-        opt.value = id;
-        opt.textContent = label;
+        opt.value = shop.id;
+        opt.textContent = shop.label;
         sel.appendChild(opt);
       }
-      sel.disabled = shops.size === 0;
+      sel.disabled = shops.length === 0;
     } catch { /* fichier illisible : la restauration le dira */ }
   });
 

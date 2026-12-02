@@ -64,6 +64,12 @@ Seules les lignes de cette boutique partent au serveur (compte, état, documents
 paiements) : les autres boutiques du fichier ne sont pas touchées. Pour revenir à
 « toutes », rouvrez le fichier ou remettez la liste sur la première ligne.
 
+La liste est fabriquée dans `public/restore-shops.js` : une ligne par compte (deux
+comptes qui portent le même nom de boutique restent deux lignes distinctes), le nom
+de la boutique quand le fichier en porte un, le compte seul sinon — une seule
+fois, jamais « compte · compte ».
+`npm run check-local` la vérifie sur un vrai export de la base de test.
+
 ## 5 bis. Un e-mail déjà pris
 
 Un compte se reconnaît par son e-mail, qui est unique. Si, depuis la sauvegarde,

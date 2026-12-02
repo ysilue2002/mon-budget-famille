@@ -47,6 +47,7 @@ const NOT_PRECACHED = new Set([
     'a4.html',
     /* Administration : privée, toujours fraîche, jamais préchargée. */
     'admin.html',
+    'restore-shops.js', // lu seulement par la page d'administration
     /* Vignette d'aperçu des liens (1200 × 630) : lue par WhatsApp et les
        réseaux, jamais affichée dans l'application. */
     'og.jpg',
