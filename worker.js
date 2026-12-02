@@ -2680,6 +2680,12 @@ async function api(request, env, url, ctx) {
     if (String(body.confirm || '').trim().toUpperCase() !== 'SUPPRIMER') return json({ error: 'confirm' }, 400);
     const id = String(body.id || '').trim();
     if (!id) return json({ error: 'id' }, 400);
+    /* Garde-fou : on ne supprime jamais le dernier compte, sinon plus
+       personne ne peut se connecter à l'application. */
+    try {
+      const c = await env.DB.prepare('SELECT COUNT(*) AS n FROM users').first();
+      if (Number(c && c.n) <= 1) return json({ error: 'last' }, 400);
+    } catch { /* en cas de doute, on laisse la suppression se faire */ }
     const deleted = {};
     const del = async (table, col) => {
       try {

@@ -1347,7 +1347,7 @@
       });
       if (r.status === 401) { showLogin('Votre session a expiré. Entrez le code à nouveau.'); return; }
       const d = await r.json().catch(() => ({}));
-      if (r.status === 400) { msg.className = 'hint err'; msg.textContent = 'Le serveur demande la confirmation SUPPRIMER.'; return; }
+      if (r.status === 400) { msg.className = 'hint err'; msg.textContent = d && d.error === 'last' ? 'Impossible : c’est le dernier compte, il doit en rester au moins un.' : 'Le serveur demande la confirmation SUPPRIMER.'; return; }
       if (!r.ok) throw new Error();
       msg.className = 'hint ok';
       msg.textContent = `Boutique supprimée. ${Object.entries(d.deleted || {}).map(([t, n]) => `${t} ${n}`).join(' · ')}.`;
