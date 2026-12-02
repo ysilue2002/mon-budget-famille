@@ -852,12 +852,47 @@ async function tooMany(env, key, limit, windowMs) {
   return false;
 }
 
-/* Plafond général d'une adresse réseau. Un compteur en panne renvoie
-   « pas de plafond » : une base passagère ne doit pas fermer la caisse. */
+/* Plafond général d'une adresse réseau. Le comptage vit dans la mémoire du
+   Worker : un appel ordinaire n'écrit donc rien dans la base, alors qu'un
+   compteur en base écrivait une ligne par appel — dix mille lignes par jour
+   offertes à qui martèle. La base ne retient qu'un blocage, une seule fois,
+   quand une adresse dépasse le plafond : assez pour que l'administration le
+   voie au lieu de le deviner. Le compteur est propre à l'isolate ; c'est un
+   premier rideau, les verrous de connexion et la liste noire restent derrière. */
+const API_MEMO_MAX = 5000;
+const apiMemo = new Map();
+function apiBucket(addr, now) {
+  const slot = Math.floor(now / API_WINDOW_MS);
+  const row = apiMemo.get(addr);
+  if (row && row.slot === slot) {
+    row.hits += 1;
+    return row;
+  }
+  /* Une adresse ne se souvient que d'une fenêtre : les autres se jettent, pour
+     qu'une liste d'adresses ne grossisse pas sans fin dans la mémoire. */
+  if (apiMemo.size >= API_MEMO_MAX) {
+    for (const [key, value] of apiMemo) if (value.slot !== slot) apiMemo.delete(key);
+    if (apiMemo.size >= API_MEMO_MAX) apiMemo.clear();
+  }
+  const fresh = { slot, hits: 1, blocked: false };
+  apiMemo.set(addr, fresh);
+  return fresh;
+}
 async function apiLimitReached(env, addr) {
-  try {
-    return await tooMany(env, 'api:' + String(addr || 'local'), API_LIMIT, API_WINDOW_MS);
-  } catch { return false; }
+  const who = String(addr || 'local');
+  const row = apiBucket(who, Date.now());
+  if (row.hits <= API_LIMIT) return row.blocked;
+  if (!row.blocked) {
+    row.blocked = true;
+    /* Le blocage se retient une seule fois par fenêtre. Une base en panne
+       n'ouvre pas la porte pour autant : le refus tient sans elle. */
+    try {
+      await env.DB.prepare(
+        'INSERT INTO throttle (key, hits, reset) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET hits = excluded.hits, reset = excluded.reset',
+      ).bind('api:' + who, API_LIMIT, (row.slot + 1) * API_WINDOW_MS).run();
+    } catch { /* le journal du plafond ne fait pas échouer le refus */ }
+  }
+  return true;
 }
 
 /* Verrouillage progressif : dix échecs ferment un identifiant quinze minutes,
@@ -3404,6 +3439,54 @@ ${wa ? `<a class="write" href="https://wa.me/${wa}?text=${escHtml(encodeURICompo
 </html>`;
 }
 
+/* Politique des pages de l'application : rien ne s'exécute ni ne se charge
+   depuis un autre site, donc un script glissé dans une page ne peut ni partir
+   ni envoyer les données de la boutique ailleurs. Le style reste libre dans la
+   page (attributs style), comme dans l'administration. La publicité, quand
+   elle est allumée, n'ouvre que les domaines écrits dans ses propres
+   réglages ; éteinte (le défaut), la règle ne cite aucun domaine.
+   La page ne s'ouvre pas dans le cadre d'un autre site et n'envoie aucun
+   formulaire : tout passe par le réseau de l'application. */
+const ADS_ORIGINS = [
+  'https://*.googlesyndication.com',
+  'https://*.doubleclick.net',
+  'https://*.google.com',
+  'https://*.adtrafficquality.google',
+  'https://*.googletagservices.com',
+];
+function tagOrigins(tag) {
+  const out = new Set();
+  for (const m of String(tag || '').matchAll(/https:\/\/[a-z0-9.-]+/gi)) {
+    try { out.add(new URL(m[0]).origin); } catch { /* pas une adresse */ }
+  }
+  return out;
+}
+function appCsp(cfg) {
+  const ads = new Set();
+  if (cfg && cfg.ads) {
+    for (const origin of ADS_ORIGINS) ads.add(origin);
+    for (const origin of tagOrigins(cfg.adsMonetagTag)) ads.add(origin);
+    for (const origin of tagOrigins(cfg.adsTop)) ads.add(origin);
+    for (const origin of tagOrigins(cfg.adsBottom)) ads.add(origin);
+  }
+  const extra = ads.size ? ' ' + [...ads].join(' ') : '';
+  return [
+    "default-src 'self'",
+    `script-src 'self'${extra}`,
+    "style-src 'self' 'unsafe-inline'",
+    `img-src 'self' data: blob:${extra}`,
+    `connect-src 'self'${extra}`,
+    `frame-src 'self'${extra}`,
+    "font-src 'self' data:",
+    "manifest-src 'self'",
+    "worker-src 'self'",
+    "base-uri 'none'",
+    "form-action 'none'",
+    "object-src 'none'",
+    "frame-ancestors 'self'",
+  ].join('; ');
+}
+
 const DOC_CSS = 'body{margin:0;font-family:system-ui,-apple-system,"Segoe UI",Roboto,Tahoma,sans-serif;background:#f7f4ea;color:#14261b;padding:24px;text-align:center}';
 const docMissing = `<!doctype html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>Document introuvable</title><style>${DOC_CSS}</style></head><body><h1>Document introuvable</h1><p>Ce lien n'existe plus ou n'a jamais existé.</p><p style="color:#5b6b60">This link is no longer available.</p></body></html>`;
 
@@ -3506,6 +3589,19 @@ export default {
        à lire les données de la page. */
     copy.headers.set('strict-transport-security', 'max-age=31536000; includeSubDomains');
     copy.headers.set('x-permitted-cross-domain-policies', 'none');
+    /* La page de l'application reçoit la même règle que l'administration.
+       Les autres pages écrites gardent la leur : /admin a la sienne, et /a4 ou
+       /flyer portent un script dans la page, qu'une règle stricte casserait.
+       La publicité est lue une fois par affichage de l'accueil, seulement
+       quand la page en a besoin pour ouvrir ses domaines. */
+    const appPage = cleanPath === '/' || cleanPath === '/index.html' || cleanPath === '/404' || cleanPath === '/404.html';
+    if (appPage && !copy.headers.has('content-security-policy')) {
+      let cfg = null;
+      if (env.DB && (cleanPath === '/' || cleanPath === '/index.html')) {
+        try { cfg = await readConfig(env); } catch { cfg = null; }
+      }
+      copy.headers.set('content-security-policy', appCsp(cfg));
+    }
     /* La page d'administration ne se laisse ni encadrer par un autre site ni
        exécuter d'autre script que le sien : une page piégée ne peut pas faire
        cliquer l'admin à sa place. Seule exception nommée, le beacon de mesure
