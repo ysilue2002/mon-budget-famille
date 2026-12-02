@@ -149,6 +149,31 @@ async function pages() {
 
     const robots = await (await get('/robots.txt')).text();
     check('robots', robots.includes(`${ORIGIN}/sitemap.xml`), 'sitemap annoncé');
+
+    /* Une page qui porte un script écrit dans son corps reçoit la règle
+       appliquée (qui l'accepte) et une règle en observation (qui le refuse),
+       sans rien bloquer. Ses rapports arrivent à une adresse qui répond 204. */
+    const flyer = await get('/flyer', { headers: { accept: 'text/html' } });
+    const observed = flyer.headers.get('content-security-policy-report-only') || '';
+    check(
+        'CSP en observation sur /flyer',
+        flyer.status === 200 && /script-src 'self';/.test(observed)
+            && !/script-src[^;]*unsafe-inline/.test(observed)
+            && observed.includes('report-uri /api/csp-report'),
+        observed ? 'règle stricte, aucun script en ligne' : 'en-tête absent',
+    );
+    const report = await fetch(`${BASE}/api/csp-report`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/csp-report' },
+        body: JSON.stringify({
+            'csp-report': {
+                'document-uri': `${BASE}/flyer`,
+                'violated-directive': 'script-src',
+                'blocked-uri': 'inline',
+            },
+        }),
+    });
+    check('rapport CSP accepté', report.status === 204, 'HTTP ' + report.status);
 }
 
 async function audience() {
@@ -165,10 +190,14 @@ async function audience() {
     if (!jar) return;
 
     const health = async () => {
-        const response = await fetch(`${BASE}/api/admin/health`, { headers: { cookie: jar } });
+        /* ?fresh=1 : deux lectures rapprochées doivent voir la base, pas la
+           réponse de dix secondes gardée en mémoire. */
+        const response = await fetch(`${BASE}/api/admin/health?fresh=1`, { headers: { cookie: jar } });
         return { status: response.status, body: response.ok ? await response.json() : null };
     };
     const before = await health();
+    const reported = (before.body?.cspReports || []).length;
+    check('rapport CSP au journal', reported >= 1, `${reported} ligne(s) sur 7 jours`);
     const today = Number(before.body?.visits?.today);
     check('santé lisible', before.status === 200 && Number.isFinite(today), `HTTP ${before.status} · aujourd’hui ${Number.isFinite(today) ? today : '—'}`);
     if (!Number.isFinite(today)) return;

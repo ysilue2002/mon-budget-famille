@@ -283,6 +283,9 @@
         <h3 style="margin-top:18px">Ralenties par le plafond</h3>
         <p class="hint" style="margin-top:0">Six cents appels d’API en dix minutes arrêtent une adresse jusqu’à la fin de la fenêtre. Elles sont nommées ici pour qu’un robot ne passe pas inaperçu : « Bloquer » refuse en plus toutes les connexions pendant un jour.</p>
         <div id="throttleList"><p class="empty">—</p></div>
+        <h3 style="margin-top:18px">Dépassements retenus</h3>
+        <p class="hint" style="margin-top:0">Chaque dépassement du plafond laisse une ligne sept jours, même après la fin du refus. Si la même adresse revient, bloquez-la.</p>
+        <div id="limitAlerts"><p class="empty">—</p></div>
         <label for="ipBanAddr">Adresse IP</label>
         <input id="ipBanAddr" type="text" inputmode="text" placeholder="41.66.12.34" autocomplete="off" spellcheck="false">
         <label for="ipBanHours">Durée (heures)</label>
@@ -291,6 +294,11 @@
         <input id="ipBanNote" type="text" maxlength="120" placeholder="Tentatives répétées">
         <button class="btn" id="ipBanAdd" type="button">Bloquer cette adresse</button>
         <p class="hint" id="ipBanMsg"></p>
+      </div>
+      <div class="card">
+        <h3>Rapports CSP <span class="badge" id="cspCount">0</span></h3>
+        <p class="hint" style="margin-top:0">Les pages qui portent un script dans leur corps reçoivent en plus une règle en observation : elle ne bloque rien, elle signale ce qu’une règle plus stricte refuserait. Un même rapport ne s’écrit qu’une fois par dix minutes, et seul le trio page / directive / ressource est gardé.</p>
+        <div id="cspReports"><p class="empty">—</p></div>
       </div>
       <div class="card">
         <h3>Code d’administration</h3>
@@ -1139,13 +1147,13 @@
 
   /* Santé : sessions ouvertes, identifiants bloqués, place prise. Le verrou
      d'un identifiant peut être levé directement ici. */
-  async function loadHealth() {
+  async function loadHealth(fresh) {
     const cards = document.getElementById('healthCards');
     const tables = document.getElementById('healthTables');
     const locks = document.getElementById('healthLocks');
     const mailState = document.getElementById('healthMailState');
     try {
-      const r = await fetch('/api/admin/health', { cache: 'no-store', credentials: 'same-origin' });
+      const r = await fetch('/api/admin/health' + (fresh ? '?fresh=1' : ''), { cache: 'no-store', credentials: 'same-origin' });
       if (r.status === 401) { showLogin('Votre session a expiré. Entrez le code à nouveau.'); return; }
       if (!r.ok) throw new Error();
       const d = await r.json();
@@ -1172,6 +1180,16 @@
       document.getElementById('throttleList').innerHTML = slowed.length
         ? slowed.map((b) => `<div class="code"><div><b>${esc(b.ip || b.scope)}</b><div class="hint" style="margin:0">${esc(SLOW_LABEL[b.scope] || b.scope)}${b.ip ? '' : ' · clé de compte'}</div></div><div style="display:flex;gap:8px;align-items:center"><div class="hint" style="margin:0">jusqu’à ${when(b.until)}</div>${b.ip ? `<button class="btn small" type="button" data-ban-ip="${esc(b.ip)}">Bloquer</button>` : ''}</div></div>`).join('')
         : '<p class="empty">Aucune adresse ralentie.</p>';
+      const alerts = d.limitAlerts || [];
+      document.getElementById('limitAlerts').innerHTML = alerts.length
+        ? alerts.map((a) => `<div class="code"><div><b>${esc(a.who || 'adresse inconnue')}</b><div class="hint" style="margin:0">${esc(a.detail)}</div></div><div class="hint" style="margin:0">${when(a.at)}</div></div>`).join('')
+        : '<p class="empty">Aucun dépassement ces sept derniers jours.</p>';
+      const reps = d.cspReports || [];
+      const cspCount = document.getElementById('cspCount');
+      if (cspCount) cspCount.textContent = String(reps.length);
+      document.getElementById('cspReports').innerHTML = reps.length
+        ? reps.map((r) => `<div class="code"><div><b>${esc(r.doc || 'page inconnue')}</b><div class="hint" style="margin:0">${esc(r.detail)}</div></div><div class="hint" style="margin:0">${when(r.at)}</div></div>`).join('')
+        : '<p class="empty">Aucun rapport pour le moment.</p>';
       const list = d.locks || [];
       document.getElementById('healthLocksCount').textContent = num(list.length);
       locks.innerHTML = list.length
@@ -1227,6 +1245,8 @@
       tables.innerHTML = '<p class="empty">—</p>';
       locks.innerHTML = '<p class="empty">—</p>';
       document.getElementById('throttleList').innerHTML = '<p class="empty">—</p>';
+      document.getElementById('limitAlerts').innerHTML = '<p class="empty">—</p>';
+      document.getElementById('cspReports').innerHTML = '<p class="empty">—</p>';
       mailState.className = 'hint err';
       mailState.textContent = 'Lecture impossible. Réessayez dans un instant.';
     }
@@ -1250,7 +1270,7 @@
       box.innerHTML = '<p class="empty">—</p>';
     }
   }
-  document.getElementById('healthReload').onclick = loadHealth;
+  document.getElementById('healthReload').onclick = () => loadHealth(true);
 
   /* Purge manuelle : même travail que l'entretien quotidien, déclenché tout
      de suite après une vague d'essais ratés. */

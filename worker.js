@@ -24,6 +24,14 @@ const MAX_BODY = 2_000_000;
    d'un client, et un refus perdrait un paiement. */
 const API_LIMIT = 600;
 const API_WINDOW_MS = 10 * 60000;
+/* L'écran Santé se relit souvent (bouton Actualiser, retour sur l'onglet)
+   pour un tableau qui ne bouge pas plus vite que quelques secondes. La
+   réponse reste donc dix secondes en mémoire du Worker : aucun aller-retour
+   vers la base pour un rechargement rapproché. Toute action qui change le
+   tableau (blocage, purge, levée, dépassement) jette ce cache. */
+const HEALTH_CACHE_MS = 10000;
+let healthCache = { at: 0, body: null };
+const dropHealthCache = () => { healthCache = { at: 0, body: null }; };
 
 const json = (body, status = 200, headers = {}) =>
   new Response(JSON.stringify(body), {
@@ -878,6 +886,22 @@ function apiBucket(addr, now) {
   apiMemo.set(addr, fresh);
   return fresh;
 }
+/* Un dépassement n'est pas seulement refusé : il est signalé. Le journal en
+   garde une ligne sept jours (l'écran Santé la montre), et le support reçoit
+   un mot si l'envoi d'e-mails est configuré. Ni l'un ni l'autre ne retarde le
+   refus ni ne le défait : une panne de journal ou d'e-mail laisse le 429
+   intact. */
+async function alertApiLimit(env, who, slot) {
+  const until = (slot + 1) * API_WINDOW_MS;
+  await adminLog(env, 'systeme', 'api-limit', who, `${API_LIMIT} appels en 10 min · refus jusqu'à ${new Date(until).toISOString().slice(11, 16)} UTC`);
+  const support = validEmail(String(env.SUPPORT_EMAIL || '').trim()) ? String(env.SUPPORT_EMAIL).trim() : '';
+  if (!support || !env.RESEND_API_KEY) return;
+  await sendTextMail(
+    env, support,
+    'Assistant Commercial : une adresse a dépassé le plafond',
+    `L'adresse ${who} a dépassé ${API_LIMIT} appels d'API en dix minutes. Elle est refusée jusqu'à ${new Date(until).toLocaleString('fr-FR')}.\n\nSi c'est un robot, bloquez-la depuis Administration → Santé. Si c'est un client, vérifiez qu'un appareil ne boucle pas.`,
+  ).catch(() => false);
+}
 async function apiLimitReached(env, addr) {
   const who = String(addr || 'local');
   const row = apiBucket(who, Date.now());
@@ -891,6 +915,8 @@ async function apiLimitReached(env, addr) {
         'INSERT INTO throttle (key, hits, reset) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET hits = excluded.hits, reset = excluded.reset',
       ).bind('api:' + who, API_LIMIT, (row.slot + 1) * API_WINDOW_MS).run();
     } catch { /* le journal du plafond ne fait pas échouer le refus */ }
+    await alertApiLimit(env, who, row.slot);
+    dropHealthCache();
   }
   return true;
 }
@@ -1921,6 +1947,18 @@ async function api(request, env, url, ctx) {
     return json({ ok: true }, 200, { 'set-cookie': `${ADMIN_COOKIE}=; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=0` });
   }
 
+  /* Rapports de la règle CSP en observation. Le navigateur les poste sans
+     cookie : rien n'y est cru, seule la forme est lue (trois champs coupés
+     court), et un même couple directive/ressource ne s'écrit qu'une fois par
+     dix minutes. La réponse est vide : le rapport n'attend rien. */
+  if (path === '/api/csp-report' && request.method === 'POST') {
+    let data = null;
+    try { data = await readBody(request); } catch { data = null; }
+    const rep = cspReportOf(data);
+    if (rep && cspReportFresh(rep.detail)) await adminLog(env, 'csp', 'csp-report', rep.doc || null, rep.detail);
+    return new Response(null, { status: 204, headers: { 'cache-control': 'no-store' } });
+  }
+
   const user = await currentUser(request, env);
   /* L'administration accepte son propre cookie, ou un compte connecté dont
      l'e-mail figure dans la liste. */
@@ -2314,6 +2352,7 @@ async function api(request, env, url, ctx) {
     }
     const who = whoDirect || (String(email || '').trim().toLowerCase() || digitsOf(phone || ''));
     await adminLog(env, admin.email, 'unlock', who, `${freed} compteur(s) effacé(s)${locks ? ' · ' + locks + ' verrou(s)' : ''}`);
+    dropHealthCache();
     return json({ ok: true, freed, locks });
   }
 
@@ -2514,6 +2553,7 @@ async function api(request, env, url, ctx) {
     const throttle = await clean('DELETE FROM throttle WHERE reset < ?', now);
     const total = locks + bans + challenges + throttle;
     await adminLog(env, admin.email, 'purge-locks', null, `${total} ligne(s) · ${locks} verrou(s)`);
+    dropHealthCache();
     return json({ ok: true, locks, bans, challenges, throttle, total });
   }
 
@@ -2523,6 +2563,10 @@ async function api(request, env, url, ctx) {
      l'administrateur sache qui débloquer ; c'est une page interne. */
   if (path === '/api/admin/health' && request.method === 'GET') {
     const now = Date.now();
+    /* « Actualiser » ajoute ?fresh=1 : après un geste, on veut la valeur juste,
+       pas celle d'il y a neuf secondes. */
+    const force = url.searchParams.has('fresh');
+    if (!force && healthCache.body && now - healthCache.at < HEALTH_CACHE_MS) return json(healthCache.body);
     /* Tout le tableau part en un seul voyage vers la base : vingt-huit
        requêtes séparées faisaient vingt-huit allers-retours à chaque
        affichage de la page Santé, pour les mêmes compteurs. Les trois
@@ -2549,6 +2593,10 @@ async function api(request, env, url, ctx) {
     add('locks', 'SELECT who, fails, until FROM login_locks WHERE until > ? ORDER BY until DESC LIMIT 10', now);
     add('bans', 'SELECT ip, until, note, actor FROM ip_bans WHERE until > ? ORDER BY until DESC LIMIT 50', now);
     add('blocked', 'SELECT key, reset FROM throttle WHERE reset > ? ORDER BY reset DESC LIMIT 50', now);
+    /* Dépassements et rapports CSP gardés au journal : ils survivent à la fin
+       de la fenêtre de refus, là où la ligne de throttle disparaît. */
+    add('limitAlerts', "SELECT at, target, detail FROM admin_log WHERE action = 'api-limit' AND at > ? ORDER BY at DESC LIMIT 10", now - 7 * 86400000);
+    add('cspReports', "SELECT at, target, detail FROM admin_log WHERE action = 'csp-report' AND at > ? ORDER BY at DESC LIMIT 10", now - 7 * 86400000);
     let out = [];
     try { out = await env.DB.batch(stmts); } catch { out = []; }
     /* Une base qui refuse le lot ne vide pas l'écran : les compteurs restent à
@@ -2595,7 +2643,7 @@ async function api(request, env, url, ctx) {
     const visitTop = { results: read('visitTop') };
     const visitsToday = (read('visitDays').find((r) => String(r.day) === today) || {}).n;
     const visits30 = read('visitDays').reduce((a, r) => a + (Number(r.n) || 0), 0);
-    return json({
+    const body = {
       counts: {
         ...counts,
         sessionsActive: Number(row('sessions').n) || 0,
@@ -2632,7 +2680,11 @@ async function api(request, env, url, ctx) {
         days: (visitDays.results || []).map((r) => ({ day: String(r.day || ''), n: Number(r.n) || 0 })),
         top: (visitTop.results || []).map((r) => ({ path: String(r.path || ''), n: Number(r.n) || 0 })),
       },
-    });
+      limitAlerts: read('limitAlerts').map((r) => ({ at: Number(r.at) || 0, who: String(r.target || ''), detail: String(r.detail || '') })),
+      cspReports: read('cspReports').map((r) => ({ at: Number(r.at) || 0, doc: String(r.target || ''), detail: String(r.detail || '') })),
+    };
+    healthCache = { at: Date.now(), body };
+    return json(body);
   }
 
   /* Liste noire d'adresses réseau : lecture, ajout et levée. Chaque blocage
@@ -2659,6 +2711,7 @@ async function api(request, env, url, ctx) {
       'INSERT INTO ip_bans (ip, until, note, actor, created) VALUES (?, ?, ?, ?, ?) ON CONFLICT(ip) DO UPDATE SET until = excluded.until, note = excluded.note, actor = excluded.actor',
     ).bind(ip, until, note || null, admin.email, Date.now()).run();
     await adminLog(env, admin.email, 'ban', ip, `connexions refusées ${hours} h${note ? ' · ' + note : ''}`);
+    dropHealthCache();
     return json({ ok: true, ip, until });
   }
 
@@ -2668,6 +2721,7 @@ async function api(request, env, url, ctx) {
     if (!IP_RE.test(ip)) return json({ error: 'ip' }, 400);
     const r = await env.DB.prepare('DELETE FROM ip_bans WHERE ip = ?').bind(ip).run();
     await adminLog(env, admin.email, 'unban', ip, 'blocage levé');
+    dropHealthCache();
     return json({ ok: true, removed: (r.meta && r.meta.changes) || 0 });
   }
 
@@ -3543,6 +3597,37 @@ function appCsp(cfg, inline) {
     "frame-ancestors 'self'",
   ].join('; ');
 }
+/* Règle envoyée en observation : la plus stricte, avec l'adresse qui reçoit
+   les rapports. Un script écrit dans la page y apparaît comme une violation
+   sans être bloqué. */
+function cspReportOnly(cfg) {
+  return appCsp(cfg, false) + '; report-uri /api/csp-report';
+}
+/* Un rapport CSP est une donnée venue du navigateur, pas un ordre : on n'en
+   garde que trois champs, coupés court, et jamais l'extrait de script. */
+function cspReportOf(data) {
+  const rep = (data && (data['csp-report'] || data.body || data)) || {};
+  const pick = (a, b) => String((rep && (rep[a] || rep[b])) || '').trim();
+  const directive = pick('violated-directive', 'effectiveDirective').slice(0, 90);
+  const blocked = pick('blocked-uri', 'blockedURL').slice(0, 160);
+  if (!directive && !blocked) return null;
+  const raw = pick('document-uri', 'documentURL');
+  let doc = raw.slice(0, 120);
+  try { doc = new URL(raw).pathname.slice(0, 120); } catch { /* adresse abîmée : gardée telle quelle */ }
+  return { doc, detail: `${directive || 'directive inconnue'} ← ${blocked || 'inconnu'}`.slice(0, 300) };
+}
+/* Un même couple directive/ressource ne s'écrit qu'une fois par dix minutes :
+   une page mal réglée ne remplit pas le journal. Le tableau reste borné. */
+const CSP_MEMO_MAX = 200;
+const cspMemo = new Map();
+function cspReportFresh(detail) {
+  const now = Date.now();
+  const last = cspMemo.get(detail) || 0;
+  if (now - last < 10 * 60000) return false;
+  if (cspMemo.size >= CSP_MEMO_MAX) cspMemo.clear();
+  cspMemo.set(detail, now);
+  return true;
+}
 
 const DOC_CSS = 'body{margin:0;font-family:system-ui,-apple-system,"Segoe UI",Roboto,Tahoma,sans-serif;background:#f7f4ea;color:#14261b;padding:24px;text-align:center}';
 const docMissing = `<!doctype html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>Document introuvable</title><style>${DOC_CSS}</style></head><body><h1>Document introuvable</h1><p>Ce lien n'existe plus ou n'a jamais existé.</p><p style="color:#5b6b60">This link is no longer available.</p></body></html>`;
@@ -3590,7 +3675,10 @@ export default {
       /* Stripe n'envoie ni cookie ni origine : c'est sa signature qui protège
          le webhook, pas le contrôle d'origine. */
       const isHook = url.pathname === '/api/stripe/webhook' || url.pathname === '/api/payments/hook';
-      if (request.method !== 'GET' && !isHook && !sameOrigin(request, url)) {
+      /* Un rapport CSP n'est pas une action : le navigateur le poste parfois
+         sans en-tête d'origine. Rien n'y est cru, il n'écrit qu'un journal. */
+      const isReport = url.pathname === '/api/csp-report';
+      if (request.method !== 'GET' && !isHook && !isReport && !sameOrigin(request, url)) {
         return json({ error: 'origin' }, 403);
       }
       /* Plafond général : le refus arrive avant toute lecture de la base
@@ -3659,6 +3747,13 @@ export default {
         try { cfg = await readConfig(env); } catch { cfg = null; }
       }
       copy.headers.set('content-security-policy', appCsp(cfg, CSP_INLINE_PAGES.has(cleanPath)));
+      /* Sur les pages qui portent un script dans leur corps, la règle
+         appliquée doit l'accepter. Une seconde règle part en observation :
+         la plus stricte, celle qui le refuserait. Elle ne bloque rien, elle
+         dit seulement ce qu'il faudrait déplacer pour la durcir un jour. */
+      if (CSP_INLINE_PAGES.has(cleanPath)) {
+        copy.headers.set('content-security-policy-report-only', cspReportOnly(null));
+      }
     }
     /* La page d'administration ne se laisse ni encadrer par un autre site ni
        exécuter d'autre script que le sien : une page piégée ne peut pas faire
