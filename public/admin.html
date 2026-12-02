@@ -328,6 +328,16 @@
         <p class="hint" id="restoreMsg"></p>
       </div>
       <div class="card">
+        <h3>Supprimer une boutique</h3>
+        <p class="hint" style="margin-top:0">Efface un compte et tout ce qui lui appartient (état, documents, paiements, sessions, codes, journal). Les autres comptes et les réglages du serveur ne sont pas touchés. Téléchargez d'abord une sauvegarde.</p>
+        <label for="deleteShop">Boutique</label>
+        <select id="deleteShop"><option value="">Choisissez une boutique</option></select>
+        <label for="deleteShopConfirm">Pour confirmer, écrivez SUPPRIMER</label>
+        <input id="deleteShopConfirm" type="text" autocomplete="off" spellcheck="false" placeholder="SUPPRIMER">
+        <button class="btn out" id="deleteShopGo" type="button">Supprimer cette boutique</button>
+        <p class="hint" id="deleteShopMsg"></p>
+      </div>
+      <div class="card">
         <h3>Taille des tables</h3>
         <div id="healthTables"><p class="empty">—</p></div>
         <p class="hint" id="healthPurge"></p>
@@ -497,7 +507,7 @@
     const b = e.target.closest('button[data-tab]');
     if (!b) return;
     showTab(b.dataset.tab);
-    if (b.dataset.tab === 'health') loadHealth();
+    if (b.dataset.tab === 'health') { loadHealth(); loadDeleteShops(); }
   });
 
   function message(html, action) {
@@ -1302,6 +1312,55 @@
   }
   document.getElementById('healthReload').onclick = () => loadHealth(true);
 
+  async function loadDeleteShops() {
+    const sel = document.getElementById('deleteShop');
+    if (!sel) return;
+    sel.innerHTML = '<option value="">Choisissez une boutique</option>';
+    try {
+      const r = await fetch('/api/admin/users', { credentials: 'same-origin', cache: 'no-store' });
+      if (!r.ok) return;
+      const d = await r.json().catch(() => ({}));
+      for (const u of (d.users || [])) {
+        const opt = document.createElement('option');
+        opt.value = u.id;
+        opt.textContent = u.label || u.who || u.id;
+        sel.appendChild(opt);
+      }
+    } catch { /* sans liste, le bouton reste inactif */ }
+  }
+  document.getElementById('deleteShopGo').addEventListener('click', async () => {
+    const btn = document.getElementById('deleteShopGo');
+    const msg = document.getElementById('deleteShopMsg');
+    const sel = document.getElementById('deleteShop');
+    const id = sel.value;
+    const confirm = document.getElementById('deleteShopConfirm').value.trim();
+    msg.className = 'hint';
+    if (!id) { msg.className = 'hint err'; msg.textContent = 'Choisissez d’abord une boutique.'; return; }
+    if (confirm.toUpperCase() !== 'SUPPRIMER') { msg.className = 'hint err'; msg.textContent = 'Écrivez SUPPRIMER pour confirmer.'; return; }
+    if (!window.confirm('Supprimer définitivement cette boutique et toutes ses données ?\n\nCette action ne se défait pas.')) { msg.className = 'hint'; msg.textContent = 'Suppression annulée.'; return; }
+    btn.disabled = true;
+    msg.textContent = 'Suppression…';
+    try {
+      const r = await fetch('/api/admin/delete-shop', {
+        method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ id, confirm }),
+      });
+      if (r.status === 401) { showLogin('Votre session a expiré. Entrez le code à nouveau.'); return; }
+      const d = await r.json().catch(() => ({}));
+      if (r.status === 400) { msg.className = 'hint err'; msg.textContent = 'Le serveur demande la confirmation SUPPRIMER.'; return; }
+      if (!r.ok) throw new Error();
+      msg.className = 'hint ok';
+      msg.textContent = `Boutique supprimée. ${Object.entries(d.deleted || {}).map(([t, n]) => `${t} ${n}`).join(' · ')}.`;
+      document.getElementById('deleteShopConfirm').value = '';
+      sel.value = '';
+      await loadDeleteShops();
+      await loadHealth(true);
+    } catch {
+      msg.className = 'hint err';
+      msg.textContent = 'Suppression impossible. Réessayez.';
+    } finally { btn.disabled = false; }
+  });
+
   /* Sauvegarde : le navigateur reçoit le fichier tel quel et le range dans
      « Téléchargements ». Aucune écriture, aucune restauration automatique. */
   document.getElementById('backupGo').addEventListener('click', async () => {
@@ -1344,10 +1403,20 @@
       const data = JSON.parse(await file.text());
       if (!data || typeof data !== 'object' || !data.tables) return;
       const shops = RestoreShops.list(data);
+      /* Adresses déjà présentes dans la base : pour signaler, avant l'envoi,
+         les comptes du fichier qui ne pourront pas être repris. */
+      let existing = new Set();
+      try {
+        const er = await fetch('/api/admin/users/emails', { credentials: 'same-origin', cache: 'no-store' });
+        if (er.ok) { const ed = await er.json().catch(() => ({})); existing = new Set((ed.emails || []).map((e) => String(e).trim().toLowerCase())); }
+      } catch { /* sans pré-contrôle, la restauration le dira */ }
+      window.__restoreExistingEmails = existing;
       for (const shop of shops) {
         const opt = document.createElement('option');
         opt.value = shop.id;
-        opt.textContent = shop.label;
+        const n = Number(shop.count) || 1;
+        const taken = !!shop.email && existing.has(String(shop.email).trim().toLowerCase());
+        opt.textContent = `${shop.label} (${n} ligne${n > 1 ? 's' : ''})${taken ? ' · e-mail déjà pris' : ''}`;
         sel.appendChild(opt);
       }
       sel.disabled = shops.length === 0;
@@ -1389,7 +1458,15 @@
         ? `la boutique « ${sel.options[sel.selectedIndex] ? sel.options[sel.selectedIndex].textContent : only} »`
         : 'toutes les boutiques du fichier';
       const totalRows = Object.values(tables).reduce((acc, list) => acc + (Array.isArray(list) ? list.length : 0), 0);
-      if (!window.confirm(`Restaurer ${scopeLabel} (${totalRows} ligne(s)) ?\n\nLes données métier existantes de même identifiant seront remplacées. Les sessions, blocages, réglages et journaux ne sont pas touchés.\n\nContinuer ?`)) {
+      /* Pré-contrôle : combien d'e-mails du fichier sont déjà pris ? */
+      const existing = (window.__restoreExistingEmails instanceof Set) ? window.__restoreExistingEmails : new Set();
+      const colliding = (Array.isArray(tables.users) ? tables.users : [])
+        .map((r) => String(r && r.email || '').trim().toLowerCase())
+        .filter((m) => m && existing.has(m));
+      const collisionNote = colliding.length
+        ? `\n\nAttention : ${colliding.length} compte(s) du fichier ont un e-mail déjà pris et seront ignorés : ${colliding.join(', ')}.`
+        : '';
+      if (!window.confirm(`Restaurer ${scopeLabel} (${totalRows} ligne(s)) ?${collisionNote}\n\nLes données métier existantes de même identifiant seront remplacées. Les sessions, blocages, réglages et journaux ne sont pas touchés.\n\nContinuer ?`)) {
         btn.disabled = false;
         msg.className = 'hint';
         msg.textContent = 'Restauration annulée.';

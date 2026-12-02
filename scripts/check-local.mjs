@@ -308,6 +308,27 @@ async function audience() {
     const adminPage = await fetch(`${BASE}/admin`, { headers: { cookie: jar } });
     check('liste des boutiques · page reliée au script',
         adminPage.ok && (await adminPage.text()).includes('restore-shops.js'), 'HTTP ' + adminPage.status);
+
+    /* Suppression d'une boutique : refusée sans confirmation, puis effective. */
+    const delNoConfirm = await fetch(`${BASE}/api/admin/delete-shop`, {
+        method: 'POST', headers: { 'content-type': 'application/json', cookie: jar },
+        body: JSON.stringify({ id: 'check-restore' }),
+    });
+    check('suppression · confirmation requise', delNoConfirm.status === 400,
+        'HTTP ' + delNoConfirm.status);
+    const beforeDel = await health();
+    const del = await fetch(`${BASE}/api/admin/delete-shop`, {
+        method: 'POST', headers: { 'content-type': 'application/json', cookie: jar },
+        body: JSON.stringify({ id: 'check-restore', confirm: 'SUPPRIMER' }),
+    });
+    const delBody = del.ok ? await del.json().catch(() => null) : null;
+    check('suppression · boutique effacée',
+        del.status === 200 && !!delBody && Number(delBody.deleted?.users) === 1,
+        delBody ? JSON.stringify(delBody.deleted) : 'HTTP ' + del.status);
+    const afterDel = await health();
+    check('suppression · compteurs mis à jour',
+        Number(afterDel.body?.counts?.users) === Number(beforeDel.body?.counts?.users) - 1,
+        `${beforeDel.body?.counts?.users} → ${afterDel.body?.counts?.users}`);
 }
 
 async function main() {

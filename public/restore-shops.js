@@ -15,6 +15,7 @@
     const out = [];
     if (!data || typeof data !== 'object' || !data.tables) return out;
     const shops = new Map();
+    const emails = new Map();
     const states = new Map();
     for (const r of Array.isArray(data.tables.state) ? data.tables.state : []) {
       try {
@@ -27,12 +28,32 @@
       const id = String(u.id || '');
       if (!id) continue;
       const who = String(u.email || u.phone || id);
+      const email = String(u.email || '').trim().toLowerCase();
       /* Une boutique qui porte déjà le texte du compte n'ajoute rien :
          « sans-boutique@… · sans-boutique@… » se lirait deux fois. */
       const shop = states.get(id);
       shops.set(id, shop && shop !== who ? `${shop} · ${who}` : who);
+      /* On garde l'e-mail à part pour le pré-contrôle des collisions. */
+      if (email) emails.set(id, email);
     }
-    for (const [id, label] of shops) out.push({ id, label });
+    /* Nombre de lignes par boutique : tout ce qui appartient au compte dans
+       le fichier (compte, état, documents publics, paiements). Sert au
+       sélecteur pour voir le poids de chaque restauration. */
+    const counts = new Map();
+    for (const id of shops.keys()) counts.set(id, 1);
+    for (const r of Array.isArray(data.tables.state) ? data.tables.state : []) {
+      const id = String(r && r.user_id || '');
+      if (shops.has(id)) counts.set(id, (counts.get(id) || 0) + 1);
+    }
+    for (const r of Array.isArray(data.tables.public_docs) ? data.tables.public_docs : []) {
+      const id = String(r && r.user_id || '');
+      if (shops.has(id)) counts.set(id, (counts.get(id) || 0) + 1);
+    }
+    for (const r of Array.isArray(data.tables.payments) ? data.tables.payments : []) {
+      const id = String(r && r.user_id || '');
+      if (shops.has(id)) counts.set(id, (counts.get(id) || 0) + 1);
+    }
+    for (const [id, label] of shops) out.push({ id, label, count: counts.get(id) || 1, email: emails.get(id) || '' });
     /* Boutiques classées par nom : le sélecteur est plus facile à parcourir,
        surtout quand plusieurs comptes partagent le même nom de boutique. */
     out.sort((a, b) => String(a.label || '').localeCompare(String(b.label || ''), 'fr', { sensitivity: 'base' }));

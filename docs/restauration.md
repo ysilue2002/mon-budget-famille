@@ -57,7 +57,7 @@ réinstaller un mot de passe d'administration, une session ou lever un blocage.
 1. choisissez le fichier : la liste **Boutique (facultatif)** se remplit avec les
    boutiques du fichier (nom de la boutique et compte) ;
 2. laissez « Toutes les boutiques du fichier » pour tout reprendre, ou choisissez
-   une boutique (la liste est classée par nom) ;
+   une boutique (la liste est classée par nom, avec le nombre de lignes de chaque) ;
 3. écrivez `RESTAURER`, puis cliquez **Restaurer ce fichier** ;
 4. un dernier avertissement résume ce qui va être envoyé (boutique ou fichier
    entier, nombre de lignes) avant l'envoi.
@@ -79,7 +79,8 @@ un autre compte a pris l'adresse d'un compte du fichier, la ligne est **ignorée
 le message l'indique (`users: e-mail … déjà pris, ligne ignorée`) et le compte
 actuel n'est jamais supprimé. Le reste du fichier revient normalement — sans
 cette ligne de compte, donc sans sa boutique. Vérifiez alors dans **Comptes**
-quelle adresse est en place avant de réessayer.
+quelle adresse est en place avant de réessayer. La page Santé signale ces collisions
+avant l'envoi, dans le sélecteur et dans l'avertissement final.
 
 ## 6. Rappel de sauvegarde
 

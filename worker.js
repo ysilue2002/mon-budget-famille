@@ -2636,6 +2636,73 @@ async function api(request, env, url, ctx) {
     return json({ ok: true, restored, errors });
   }
 
+  /* Pré-contrôle des collisions d'e-mail pour la restauration : liste les
+     adresses déjà présentes, pour que la page Santé puisse les signaler
+     avant l'envoi plutôt qu'après. Lecture seule, session admin requise. */
+  if (path === '/api/admin/users/emails' && request.method === 'GET') {
+    const admin = await adminSession(request, env);
+    if (!admin) return json({ error: 'unauthorized' }, 401);
+    try {
+      const r = await env.DB.prepare('SELECT email FROM users').all();
+      const emails = (r.results || []).map((x) => String(x.email || '').trim().toLowerCase()).filter(Boolean);
+      return json({ emails });
+    } catch {
+      return json({ emails: [] });
+    }
+  }
+
+  /* Liste des comptes (boutiques) pour l'administration : id, libellé et nom
+     de boutique. Sert à la suppression depuis Santé. */
+  if (path === '/api/admin/users' && request.method === 'GET') {
+    const admin = await adminSession(request, env);
+    if (!admin) return json({ error: 'unauthorized' }, 401);
+    try {
+      const r = await env.DB.prepare('SELECT u.id, u.email, u.phone, s.json FROM users u LEFT JOIN state s ON s.user_id = u.id').all();
+      const list = (r.results || []).map((x) => {
+        let shop = '';
+        try { const s = JSON.parse(String(x.json || '{}')); if (s && s.shop) shop = String(s.shop); } catch {}
+        const who = String(x.email || x.phone || x.id || '');
+        return { id: String(x.id || ''), who, shop, label: shop && shop !== who ? `${shop} · ${who}` : who };
+      });
+      return json({ users: list });
+    } catch {
+      return json({ users: [] });
+    }
+  }
+
+  /* Suppression d'une boutique depuis l'administration : le compte et tout ce
+     qui lui appartient (état, documents, paiements, sessions, codes, journal)
+     sont effacés. Les réglages du serveur et les autres comptes restent. */
+  if (path === '/api/admin/delete-shop' && request.method === 'POST') {
+    const admin = await adminSession(request, env);
+    if (!admin) return json({ error: 'unauthorized' }, 401);
+    const body = await readBody(request);
+    if (String(body.confirm || '').trim().toUpperCase() !== 'SUPPRIMER') return json({ error: 'confirm' }, 400);
+    const id = String(body.id || '').trim();
+    if (!id) return json({ error: 'id' }, 400);
+    const deleted = {};
+    const del = async (table, col) => {
+      try {
+        const res = await env.DB.prepare(`DELETE FROM ${table} WHERE ${col} = ?`).bind(id).run();
+        deleted[table] = Number(res && res.meta && res.meta.changes) || 0;
+      } catch { deleted[table] = 0; }
+    };
+    await del('sessions', 'user_id');
+    await del('resets', 'user_id');
+    await del('reset_codes', 'user_id');
+    await del('phone_codes', 'user_id');
+    await del('mail_log', 'user_id');
+    await del('state', 'user_id');
+    await del('state_history', 'user_id');
+    await del('public_docs', 'user_id');
+    await del('payments', 'user_id');
+    await del('security_log', 'user_id');
+    await del('users', 'id');
+    await adminLog(env, admin.email, 'delete-shop', id, Object.entries(deleted).map(([t, n]) => `${t} ${n}`).join(' · '));
+    dropHealthCache();
+    return json({ ok: true, deleted });
+  }
+
   /* Purge : au-delà de treize mois, les paiements réglés et le journal
      s'effacent. Une demande encore en attente n'est jamais supprimée. */
   if (path === '/api/admin/purge' && request.method === 'POST') {

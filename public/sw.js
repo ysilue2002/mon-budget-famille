@@ -1,6 +1,6 @@
 /* GÉNÉRÉ par scripts/cache.js — ne pas modifier à la main.
    Modèle : scripts/sw.template.js. */
-const CACHE = 'assistant-commercial-a2b6470c3d';
+const CACHE = 'assistant-commercial-529b38c012';
 const PRECACHE = [
   "./",
   "./404.html",
