@@ -10,9 +10,9 @@ import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const source = fs.readFileSync(path.join(root, 'worker.js'), 'utf8')
-  + '\nexport { maskState, restoreMasked, publicUser, parsePerms, publicDocHtml, cleanSrc, SIGNUP_LIMIT, SIGNUP_WINDOW_MS, signupGuard, newRefCode, refSrc, isAdmin, extendPremium, canAddStaff, isPremiumUntil, validSupportWa, adminToken, adminFromToken, newPremiumCode, codeExpired, newResetCode, normalizeResetCode, OFFICIAL_URL_RE, adminCodes, codeForAdmin, adminSigningKey, stripeEvent, unlockPatterns, loginFailRate, sessionHardEnd, lockFor, SESSION_MAX_DAYS, SESSION_DAYS, sessionDays, SESSION_DAYS_PROTECTED, CAPTCHA_AFTER, IP_RE, newAdminCode, totpAt, totpOk, totpMatch, adminTotps, csvOf, newBackupCode, normalizeBackupCode, issueBackupCodes, useBackupCode, backupCodesLeft, expireStalePayments, PENDING_DAYS, needsExpiryWarning, needsApprovalAlert, PAY_WARN_DAYS, APPROVAL_ALERT_HOURS, smsReady, sendResetSms, sendSms, newPhoneCode, normalizePhoneCode, sendVerifySms, permViolation, forgotReply, b32encode, newTotpSecret, totpUri };\n';
+  + '\nexport { maskState, restoreMasked, publicUser, parsePerms, publicDocHtml, cleanSrc, SIGNUP_LIMIT, SIGNUP_WINDOW_MS, signupGuard, API_LIMIT, API_WINDOW_MS, apiLimitReached, newRefCode, refSrc, isAdmin, extendPremium, canAddStaff, isPremiumUntil, validSupportWa, adminToken, adminFromToken, newPremiumCode, codeExpired, newResetCode, normalizeResetCode, OFFICIAL_URL_RE, adminCodes, codeForAdmin, adminSigningKey, stripeEvent, unlockPatterns, loginFailRate, sessionHardEnd, lockFor, SESSION_MAX_DAYS, SESSION_DAYS, sessionDays, SESSION_DAYS_PROTECTED, CAPTCHA_AFTER, IP_RE, newAdminCode, totpAt, totpOk, totpMatch, adminTotps, csvOf, newBackupCode, normalizeBackupCode, issueBackupCodes, useBackupCode, backupCodesLeft, expireStalePayments, PENDING_DAYS, needsExpiryWarning, needsApprovalAlert, PAY_WARN_DAYS, APPROVAL_ALERT_HOURS, smsReady, sendResetSms, sendSms, newPhoneCode, normalizePhoneCode, sendVerifySms, permViolation, forgotReply, b32encode, newTotpSecret, totpUri };\n';
 const mod = await import('data:text/javascript;base64,' + Buffer.from(source, 'utf8').toString('base64'));
-const { maskState, restoreMasked, publicUser, parsePerms, publicDocHtml, cleanSrc, SIGNUP_LIMIT, SIGNUP_WINDOW_MS, signupGuard, newRefCode, refSrc, isAdmin, extendPremium, canAddStaff, isPremiumUntil, validSupportWa, adminToken, adminFromToken, newPremiumCode, codeExpired, newResetCode, normalizeResetCode, OFFICIAL_URL_RE, adminCodes, codeForAdmin, adminSigningKey, stripeEvent, unlockPatterns, loginFailRate, sessionHardEnd, lockFor, SESSION_MAX_DAYS, SESSION_DAYS, sessionDays, SESSION_DAYS_PROTECTED, CAPTCHA_AFTER, IP_RE, newAdminCode, totpAt, totpOk, totpMatch, adminTotps, csvOf, newBackupCode, normalizeBackupCode, issueBackupCodes, useBackupCode, backupCodesLeft, expireStalePayments, PENDING_DAYS, needsExpiryWarning, needsApprovalAlert, PAY_WARN_DAYS, APPROVAL_ALERT_HOURS, smsReady, sendResetSms, sendSms, newPhoneCode, normalizePhoneCode, sendVerifySms, permViolation, forgotReply, b32encode, newTotpSecret, totpUri } = mod;
+const { maskState, restoreMasked, publicUser, parsePerms, publicDocHtml, cleanSrc, SIGNUP_LIMIT, SIGNUP_WINDOW_MS, signupGuard, API_LIMIT, API_WINDOW_MS, apiLimitReached, newRefCode, refSrc, isAdmin, extendPremium, canAddStaff, isPremiumUntil, validSupportWa, adminToken, adminFromToken, newPremiumCode, codeExpired, newResetCode, normalizeResetCode, OFFICIAL_URL_RE, adminCodes, codeForAdmin, adminSigningKey, stripeEvent, unlockPatterns, loginFailRate, sessionHardEnd, lockFor, SESSION_MAX_DAYS, SESSION_DAYS, sessionDays, SESSION_DAYS_PROTECTED, CAPTCHA_AFTER, IP_RE, newAdminCode, totpAt, totpOk, totpMatch, adminTotps, csvOf, newBackupCode, normalizeBackupCode, issueBackupCodes, useBackupCode, backupCodesLeft, expireStalePayments, PENDING_DAYS, needsExpiryWarning, needsApprovalAlert, PAY_WARN_DAYS, APPROVAL_ALERT_HOURS, smsReady, sendResetSms, sendSms, newPhoneCode, normalizePhoneCode, sendVerifySms, permViolation, forgotReply, b32encode, newTotpSecret, totpUri } = mod;
 const { variant } = await import(new URL('../scripts/presentation.mjs', import.meta.url).href);
 
 const OWNER = 'owner-1';
@@ -471,6 +471,21 @@ function fakeThrottle() {
     },
   };
 }
+
+/* --- plafond général de l'API --- */
+
+test('une adresse qui martèle l’API est plafonnée à 600 appels en dix minutes', async () => {
+  const env = { DB: fakeThrottle() };
+  assert.equal(API_LIMIT, 600);
+  for (let i = 0; i < 600; i += 1) {
+    assert.equal(await apiLimitReached(env, '1.2.3.4'), false, `appel ${i + 1} autorisé`);
+  }
+  assert.equal(await apiLimitReached(env, '1.2.3.4'), true, 'le 601e est refusé');
+  assert.equal(await apiLimitReached(env, '5.6.7.8'), false, 'une autre adresse reste libre');
+  assert.equal(API_WINDOW_MS, 10 * 60000);
+  const broken = { get DB() { throw new Error('panne'); } };
+  assert.equal(await apiLimitReached(broken, '1.2.3.4'), false, 'un compteur en panne ne coupe rien');
+});
 
 test('l’inscription est limitée à 20 par heure et par adresse', async () => {
   const env = { DB: fakeThrottle() };

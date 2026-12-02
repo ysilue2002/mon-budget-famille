@@ -16,6 +16,14 @@ const LOCK_STEPS = [
   { fails: 20, ms: 86400000 },
 ];
 const MAX_BODY = 2_000_000;
+/* Plafond général par adresse réseau : six cents appels d'API en dix minutes.
+   Une boutique qui rouvre l'application soixante fois d'affilée n'y arrive pas ;
+   un robot qui martèle l'API s'arrête tout de suite. Le compteur est propre à
+   l'adresse, comme les autres : un cybercafé ne ferme pas toutes ses boutiques
+   d'un coup. Le webhook de paiement est hors plafond : il vient de Stripe, pas
+   d'un client, et un refus perdrait un paiement. */
+const API_LIMIT = 600;
+const API_WINDOW_MS = 10 * 60000;
 
 const json = (body, status = 200, headers = {}) =>
   new Response(JSON.stringify(body), {
@@ -840,8 +848,16 @@ async function tooMany(env, key, limit, windowMs) {
     return false;
   }
   if (row.hits >= limit) return true;
-  await env.DB.prepare('UPDATE throttle SET hits = hits + 1 WHERE key = ?').bind(key).run();
+      await env.DB.prepare('UPDATE throttle SET hits = hits + 1 WHERE key = ?').bind(key).run();
   return false;
+}
+
+/* Plafond général d'une adresse réseau. Un compteur en panne renvoie
+   « pas de plafond » : une base passagère ne doit pas fermer la caisse. */
+async function apiLimitReached(env, addr) {
+  try {
+    return await tooMany(env, 'api:' + String(addr || 'local'), API_LIMIT, API_WINDOW_MS);
+  } catch { return false; }
 }
 
 /* Verrouillage progressif : dix échecs ferment un identifiant quinze minutes,
@@ -3437,6 +3453,12 @@ export default {
       if (request.method !== 'GET' && !isHook && !sameOrigin(request, url)) {
         return json({ error: 'origin' }, 403);
       }
+      /* Plafond général : le refus arrive avant toute lecture de la base
+         métier. Un compteur en panne ne coupe jamais la caisse. */
+      if (!isHook) {
+        const addr = request.headers.get('cf-connecting-ip') || 'local';
+        if (await apiLimitReached(env, addr)) return json({ error: 'slow' }, 429);
+      }
       try {
         return await api(request, env, url, ctx);
       } catch (e) {
@@ -3475,6 +3497,9 @@ export default {
     }
     copy.headers.set('x-content-type-options', 'nosniff');
     copy.headers.set('referrer-policy', 'strict-origin-when-cross-origin');
+    /* Une page ouverte par un autre site ne garde pas de lien avec lui :
+       elle ne peut pas lire ni réécrire la page de la boutique. */
+    copy.headers.set('cross-origin-opener-policy', 'same-origin');
     copy.headers.set('x-frame-options', 'SAMEORIGIN');
     copy.headers.set('permissions-policy', 'camera=(), microphone=(), geolocation=()');
     /* HTTPS obligatoire pendant un an, et aucun plugin Flash/PDF tiers autorisé
