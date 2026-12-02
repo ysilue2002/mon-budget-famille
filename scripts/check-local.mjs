@@ -199,6 +199,26 @@ async function audience() {
     check('sauvegarde nommée en pièce jointe', /filename="sauvegarde-/.test(backup.headers.get('content-disposition') || ''),
         backup.headers.get('content-disposition') || 'en-tête absent');
 
+    /* Restauration : le fichier exporté doit revenir sans perte, jamais sans
+       confirmation, et sans toucher aux réglages (donc au code admin). */
+    const restorePost = (payload) => fetch(`${BASE}/api/admin/restore`, {
+        method: 'POST',
+        headers: { cookie: jar, 'content-type': 'application/json' },
+        body: JSON.stringify(payload),
+    });
+    const noConfirm = await restorePost({ tables: dump?.tables || {} });
+    check('restauration refusée sans confirmation', noConfirm.status === 400, 'HTTP ' + noConfirm.status);
+    const restore = await restorePost({ confirm: 'RESTAURER', tables: dump?.tables || {} });
+    const done = restore.ok ? await restore.json().catch(() => null) : null;
+    check('restauration du fichier exporté',
+        restore.status === 200 && !!done && done.restored?.users === dump?.counts?.users && (done.errors || []).length === 0,
+        `HTTP ${restore.status} · ${done ? JSON.stringify(done.restored) : 'illisible'}`);
+    const guarded = await restorePost({ confirm: 'RESTAURER', tables: { app_config: [{ key: 'adminCodeHash', value: 'x' }] } });
+    const guardedBody = guarded.ok ? await guarded.json().catch(() => null) : null;
+    check('restauration bornée aux données métier',
+        guarded.status === 200 && !!guardedBody && !('app_config' in (guardedBody.restored || {})),
+        'réglages ignorés');
+
     const health = async () => {
         /* ?fresh=1 : deux lectures rapprochées doivent voir la base, pas la
            réponse de dix secondes gardée en mémoire. */
@@ -216,6 +236,23 @@ async function audience() {
     const after = await health();
     const now = Number(after.body?.visits?.today);
     check('compteur de visites', now > today, `${today} → ${Number.isFinite(now) ? now : '—'} aujourd’hui`);
+
+    /* Une restauration qui n'écrit rien ne prouverait rien : deux lignes
+       fabriquées doivent revenir, puis apparaître dans les compteurs. */
+    const seeded = await restorePost({
+        confirm: 'RESTAURER',
+        tables: {
+            users: [{ id: 'check-restore', email: 'restore@local.test', phone: null, phone_digits: null, pass: 'x', salt: 'y', created: 1 }],
+            state: [{ user_id: 'check-restore', json: '{"shop":"test"}', rev: 1, updated: 1 }],
+        },
+    });
+    const seedBody = seeded.ok ? await seeded.json().catch(() => null) : null;
+    check('restauration écrit les lignes',
+        seeded.status === 200 && seedBody?.restored?.users === 1 && seedBody?.restored?.state === 1,
+        seedBody ? JSON.stringify(seedBody.restored) : 'HTTP ' + seeded.status);
+    const afterRestore = await health();
+    check('restauration visible dans la santé', Number(afterRestore.body?.counts?.users) >= 1,
+        `${afterRestore.body?.counts?.users} compte(s) après restauration`);
 }
 
 async function main() {

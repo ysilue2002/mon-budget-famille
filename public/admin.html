@@ -311,9 +311,17 @@
       </div>
       <div class="card">
         <h3>Sauvegarde des données</h3>
-        <p class="hint" style="margin-top:0">Télécharge un instantané de la base (comptes, boutiques, factures, paiements, bans, journaux) au format JSON. Rien n’est modifié : le fichier se garde sur votre ordinateur, et une restauration reste une décision manuelle.</p>
+        <p class="hint" style="margin-top:0">Télécharge un instantané de la base (comptes, boutiques, factures, paiements, bans, journaux) au format JSON. Rien n’est modifié : le fichier se garde sur votre ordinateur.</p>
         <button class="btn" id="backupGo" type="button">Télécharger une sauvegarde</button>
-        <p class="hint" id="backupMsg"></p>
+        <p class="hint" id="backupDataMsg"></p>
+        <h3 style="margin-top:18px">Restaurer un fichier</h3>
+        <p class="hint" style="margin-top:0">Seules les données métier reviennent (comptes, boutiques, documents, paiements) : les lignes du fichier remplacent celles de même identifiant, celles créées depuis restent en place. Sessions, blocages, réglages et journaux ne sont jamais touchés. Téléchargez d’abord une sauvegarde de l’état actuel.</p>
+        <label for="restoreFile">Fichier de sauvegarde (.json)</label>
+        <input id="restoreFile" type="file" accept="application/json,.json">
+        <label for="restoreConfirm">Pour confirmer, écrivez RESTAURER</label>
+        <input id="restoreConfirm" type="text" autocomplete="off" spellcheck="false" placeholder="RESTAURER">
+        <button class="btn out" id="restoreGo" type="button">Restaurer ce fichier</button>
+        <p class="hint" id="restoreMsg"></p>
       </div>
       <div class="card">
         <h3>Taille des tables</h3>
@@ -1282,7 +1290,7 @@
      « Téléchargements ». Aucune écriture, aucune restauration automatique. */
   document.getElementById('backupGo').addEventListener('click', async () => {
     const btn = document.getElementById('backupGo');
-    const msg = document.getElementById('backupMsg');
+    const msg = document.getElementById('backupDataMsg');
     btn.disabled = true;
     msg.className = 'hint';
     msg.textContent = 'Préparation…';
@@ -1305,6 +1313,43 @@
     } catch {
       msg.className = 'hint err';
       msg.textContent = 'Sauvegarde impossible. Réessayez.';
+    } finally { btn.disabled = false; }
+  });
+
+  /* Restauration : le fichier choisi est relu ici, puis envoyé au serveur avec
+     la confirmation « RESTAURER ». Le serveur ne garde que les données métier
+     et laisse sessions, blocages, réglages et journaux en place. */
+  document.getElementById('restoreGo').addEventListener('click', async () => {
+    const btn = document.getElementById('restoreGo');
+    const msg = document.getElementById('restoreMsg');
+    const file = document.getElementById('restoreFile').files[0];
+    const confirm = document.getElementById('restoreConfirm').value.trim();
+    msg.className = 'hint';
+    if (!file) { msg.className = 'hint err'; msg.textContent = 'Choisissez d’abord un fichier de sauvegarde.'; return; }
+    if (confirm.toUpperCase() !== 'RESTAURER') { msg.className = 'hint err'; msg.textContent = 'Écrivez RESTAURER pour confirmer.'; return; }
+    btn.disabled = true;
+    msg.textContent = 'Restauration…';
+    try {
+      const data = JSON.parse(await file.text());
+      if (!data || typeof data !== 'object' || !data.tables) throw new Error('format');
+      const r = await fetch('/api/admin/restore', {
+        method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ confirm, tables: data.tables }),
+      });
+      if (r.status === 401) { showLogin('Votre session a expiré. Entrez le code à nouveau.'); return; }
+      const d = await r.json().catch(() => ({}));
+      if (r.status === 400) { msg.className = 'hint err'; msg.textContent = 'Le serveur demande la confirmation RESTAURER.'; return; }
+      if (!r.ok) throw new Error();
+      const parts = Object.entries(d.restored || {}).map(([t, n]) => `${t} ${num(n)}`).join(' · ');
+      msg.className = (d.errors || []).length ? 'hint err' : 'hint ok';
+      msg.textContent = (d.errors || []).length
+        ? `Restauration partielle : ${parts}. ${d.errors.join(' ; ')}`
+        : `Restauré : ${parts}.`;
+      document.getElementById('restoreConfirm').value = '';
+      await loadHealth(true);
+    } catch (e) {
+      msg.className = 'hint err';
+      msg.textContent = String(e && e.message) === 'format' ? 'Ce fichier n’est pas une sauvegarde de l’application.' : 'Restauration impossible. Réessayez.';
     } finally { btn.disabled = false; }
   });
 

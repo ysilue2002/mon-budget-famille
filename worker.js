@@ -2556,6 +2556,57 @@ async function api(request, env, url, ctx) {
     });
   }
 
+  /* Restauration : on renvoie ici le fichier produit par ?type=backup. Seules
+     les données métier reviennent (comptes, état des boutiques, documents
+     publics, paiements) ; sessions, bans, verrous, réglages et journaux
+     restent ceux du serveur — un fichier ne doit pas pouvoir réinstaller un
+     mot de passe d'administration ni une session. Les lignes du fichier
+     remplacent celles de même identifiant ; celles créées depuis restent. */
+  if (path === '/api/admin/restore' && request.method === 'POST') {
+    const body = await readBody(request);
+    if (String(body.confirm || '').trim().toUpperCase() !== 'RESTAURER') return json({ error: 'confirm' }, 400);
+    const tablesIn = body.tables && typeof body.tables === 'object' ? body.tables : {};
+    const cell = (v) => {
+      if (v === null || v === undefined) return null;
+      if (typeof v === 'boolean') return v ? 1 : 0;
+      return typeof v === 'object' ? JSON.stringify(v) : v;
+    };
+    const allowed = ['users', 'state', 'public_docs', 'payments'];
+    const restored = {};
+    const errors = [];
+    for (const table of allowed) {
+      const rows = (Array.isArray(tablesIn[table]) ? tablesIn[table] : []).slice(0, 20000);
+      restored[table] = 0;
+      /* Par quarante : un lot trop gros est refusé par la base, et un lot
+         perdu ne doit pas emporter tout le fichier. */
+      for (let i = 0; i < rows.length; i += 40) {
+        const stmts = [];
+        for (const row of rows.slice(i, i + 40)) {
+          if (!row || typeof row !== 'object' || Array.isArray(row)) continue;
+          /* Les noms de colonnes viennent du fichier : un identifiant simple
+             seulement, jamais de SQL recopié tel quel. */
+          const cols = Object.keys(row).filter((c) => /^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(c));
+          if (!cols.length) continue;
+          stmts.push(env.DB.prepare(`INSERT OR REPLACE INTO ${table} (${cols.join(', ')}) VALUES (${cols.map(() => '?').join(', ')})`)
+            .bind(...cols.map((c) => cell(row[c]))));
+        }
+        if (!stmts.length) continue;
+        try {
+          await env.DB.batch(stmts);
+          restored[table] += stmts.length;
+        } catch (e) {
+          /* Une ligne incompatible (colonne absente de cette base) ne jette pas
+             le reste : on s'arrête sur ce lot et on le dit. */
+          errors.push(`${table}: ${String((e && e.message) || e).slice(0, 120)}`);
+          break;
+        }
+      }
+    }
+    await adminLog(env, admin.email, 'restore', 'sauvegarde', Object.entries(restored).map(([t, n]) => `${t} ${n}`).join(' · ') || 'aucune ligne');
+    dropHealthCache();
+    return json({ ok: true, restored, errors });
+  }
+
   /* Purge : au-delà de treize mois, les paiements réglés et le journal
      s'effacent. Une demande encore en attente n'est jamais supprimée. */
   if (path === '/api/admin/purge' && request.method === 'POST') {
