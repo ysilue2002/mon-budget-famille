@@ -512,6 +512,11 @@ test('la page de l’application refuse les scripts étrangers', () => {
   assert.ok(on.includes('https://cdn.exemple.tld'), 'le domaine de la publicité est ouvert');
   assert.ok(on.includes('https://*.googlesyndication.com'), 'AdSense est ouvert');
   assert.match(on, /script-src 'self' [^;]*https:\/\/cdn\.exemple\.tld/);
+  /* Une page qui porte un script écrit dans son corps l'accepte, sans ouvrir
+     aucun domaine pour autant. */
+  const inline = appCsp(null, true);
+  assert.match(inline, /script-src 'self' 'unsafe-inline';/);
+  assert.ok(!/script-src[^;]*https:/.test(inline), 'aucun domaine de script ouvert');
 });
 
 test('l’inscription est limitée à 20 par heure et par adresse', async () => {

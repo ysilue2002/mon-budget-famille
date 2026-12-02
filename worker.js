@@ -2523,63 +2523,105 @@ async function api(request, env, url, ctx) {
      l'administrateur sache qui débloquer ; c'est une page interne. */
   if (path === '/api/admin/health' && request.method === 'GET') {
     const now = Date.now();
-    const one = async (sql, ...args) => {
-      try {
-        const r = await env.DB.prepare(sql).bind(...args).first();
-        return Number(r && r.n) || 0;
-      } catch { return 0; }
-    };
+    /* Tout le tableau part en un seul voyage vers la base : vingt-huit
+       requêtes séparées faisaient vingt-huit allers-retours à chaque
+       affichage de la page Santé, pour les mêmes compteurs. Les trois
+       lectures de security_log et les deux de visits se fondent en une
+       chacune : deux cents lignes lues en moins par affichage. */
     const tables = ['users', 'sessions', 'state', 'state_history', 'security_log', 'admin_log', 'payments', 'throttle', 'login_locks', 'public_docs', 'installs', 'visits'];
+    const since30 = new Date(now - 29 * 86400000).toISOString().slice(0, 10);
+    const stmts = [];
+    const idx = {};
+    const add = (name, sql, ...args) => {
+      idx[name] = stmts.length;
+      const st = env.DB.prepare(sql);
+      stmts.push(args.length ? st.bind(...args) : st);
+    };
+    for (const table of tables) add('count:' + table, `SELECT COUNT(*) AS n FROM ${table}`);
+    add('stateBytes', 'SELECT COALESCE(SUM(length(json)), 0) AS n FROM state');
+    add('historyBytes', 'SELECT COALESCE(SUM(length(json)), 0) AS n FROM state_history');
+    add('sessions', 'SELECT COUNT(*) AS n, COALESCE(MIN(created), 0) AS oldest FROM sessions WHERE expires > ?', now);
+    add('log', "SELECT date(at / 1000, 'unixepoch') AS day, action, COUNT(*) AS n FROM security_log WHERE at > ? AND action IN ('login','login-fail','totp-fail') GROUP BY day, action", now - 29 * 86400000);
+    add('visitDays', 'SELECT day, SUM(hits) AS n FROM visits WHERE day >= ? GROUP BY day ORDER BY day', since30);
+    add('visitTop', 'SELECT path, SUM(hits) AS n FROM visits WHERE day >= ? GROUP BY path ORDER BY n DESC LIMIT 5', since30);
+    add('config', "SELECT key, value FROM app_config WHERE key IN ('purgeAt', 'adminCodeRotatedAt')");
+    add('biggest', "SELECT length(json) AS n, COALESCE(json_extract(json,'$.shop'), '') AS shop FROM state ORDER BY n DESC LIMIT 1");
+    add('locks', 'SELECT who, fails, until FROM login_locks WHERE until > ? ORDER BY until DESC LIMIT 10', now);
+    add('bans', 'SELECT ip, until, note, actor FROM ip_bans WHERE until > ? ORDER BY until DESC LIMIT 50', now);
+    add('blocked', 'SELECT key, reset FROM throttle WHERE reset > ? ORDER BY reset DESC LIMIT 50', now);
+    let out = [];
+    try { out = await env.DB.batch(stmts); } catch { out = []; }
+    /* Une base qui refuse le lot ne vide pas l'écran : les compteurs restent à
+       zéro, le reste du tableau s'affiche quand même. */
+    const read = (name) => {
+      const r = out[idx[name]];
+      return r && Array.isArray(r.results) ? r.results : [];
+    };
+    const row = (name) => read(name)[0] || {};
     const counts = {};
-    for (const table of tables) counts[table] = await one(`SELECT COUNT(*) AS n FROM ${table}`);
-    const purgeRow = await env.DB.prepare("SELECT value FROM app_config WHERE key = 'purgeAt'").first().catch(() => null);
-    const codeRow = await env.DB.prepare("SELECT value FROM app_config WHERE key = 'adminCodeRotatedAt'").first().catch(() => null);
+    for (const table of tables) counts[table] = Number(row('count:' + table).n) || 0;
+    const cfgRows = read('config');
+    const cfgValue = (key) => {
+      const found = cfgRows.find((x) => String(x.key) === String(key));
+      return found ? String(found.value || '') : '';
+    };
     /* Trente derniers jours : connexions réussies par jour, échecs de mot de
        passe et de code 2FA, et la plus grosse boutique. Le journal de sécurité
        garde cent lignes par compte : c'est un échantillon récent, honnête
        pour une courbe, pas un compteur comptable. */
     const DAY = 86400000;
-    const loginRows = await env.DB.prepare(
-      "SELECT date(at / 1000, 'unixepoch') AS day, COUNT(*) AS n FROM security_log WHERE action = 'login' AND at > ? GROUP BY day",
-    ).bind(now - 29 * DAY).all().catch(() => ({ results: [] }));
     const byLoginDay = new Map();
     for (let i = 29; i >= 0; i -= 1) byLoginDay.set(new Date(now - i * DAY).toISOString().slice(0, 10), 0);
-    for (const r of loginRows.results || []) {
-      const key = String(r.day || '');
-      if (byLoginDay.has(key)) byLoginDay.set(key, Number(r.n) || 0);
+    let ok30 = 0;
+    let fail30 = 0;
+    for (const r of read('log')) {
+      const n = Number(r.n) || 0;
+      if (r.action === 'login') {
+        ok30 += n;
+        const key = String(r.day || '');
+        if (byLoginDay.has(key)) byLoginDay.set(key, byLoginDay.get(key) + n);
+      } else {
+        fail30 += n;
+      }
     }
-    const ok30 = await one("SELECT COUNT(*) AS n FROM security_log WHERE action = 'login' AND at > ?", now - 30 * DAY);
-    const fail30 = await one("SELECT COUNT(*) AS n FROM security_log WHERE action IN ('login-fail','totp-fail') AND at > ?", now - 30 * DAY);
-    const bigRow = await env.DB.prepare(
-      "SELECT length(json) AS n, COALESCE(json_extract(json,'$.shop'), '') AS shop FROM state ORDER BY n DESC LIMIT 1",
-    ).first().catch(() => null);
-    const lockRows = await env.DB.prepare('SELECT who, fails, until FROM login_locks WHERE until > ? ORDER BY until DESC LIMIT 10').bind(now).all().catch(() => ({ results: [] }));
-    const banRows = await env.DB.prepare('SELECT ip, until, note, actor FROM ip_bans WHERE until > ? ORDER BY until DESC LIMIT 50').bind(now).all().catch(() => ({ results: [] }));
+    const bigRow = row('biggest');
+    const lockRows = { results: read('locks') };
+    const banRows = { results: read('bans') };
+    const blockRows = read('blocked');
     /* Audience : compteurs agrégés des pages publiques, sans visiteur
        identifiable. Trente jours pour la tendance, et le détail du jour. */
-    const sinceDay = new Date(now - 29 * 86400000).toISOString().slice(0, 10);
     const today = new Date(now).toISOString().slice(0, 10);
-    const visitDays = await env.DB.prepare('SELECT day, SUM(hits) AS n FROM visits WHERE day >= ? GROUP BY day ORDER BY day').bind(sinceDay).all().catch(() => ({ results: [] }));
-    const visitTop = await env.DB.prepare('SELECT path, SUM(hits) AS n FROM visits WHERE day >= ? GROUP BY path ORDER BY n DESC LIMIT 5').bind(sinceDay).all().catch(() => ({ results: [] }));
-    const visitsToday = await one('SELECT COALESCE(SUM(hits), 0) AS n FROM visits WHERE day = ?', today);
-    const visits30 = await one('SELECT COALESCE(SUM(hits), 0) AS n FROM visits WHERE day >= ?', sinceDay);
+    const visitDays = { results: read('visitDays') };
+    const visitTop = { results: read('visitTop') };
+    const visitsToday = (read('visitDays').find((r) => String(r.day) === today) || {}).n;
+    const visits30 = read('visitDays').reduce((a, r) => a + (Number(r.n) || 0), 0);
     return json({
       counts: {
         ...counts,
-        sessionsActive: await one('SELECT COUNT(*) AS n FROM sessions WHERE expires > ?', now),
-        stateBytes: await one('SELECT COALESCE(SUM(length(json)), 0) AS n FROM state'),
-        historyBytes: await one('SELECT COALESCE(SUM(length(json)), 0) AS n FROM state_history'),
-        oldestSession: await one('SELECT COALESCE(MIN(created), 0) AS n FROM sessions WHERE expires > ?', now),
+        sessionsActive: Number(row('sessions').n) || 0,
+        stateBytes: Number(row('stateBytes').n) || 0,
+        historyBytes: Number(row('historyBytes').n) || 0,
+        oldestSession: Number(row('sessions').oldest) || 0,
       },
       locks: (lockRows.results || []).map((r) => ({ who: String(r.who || ''), fails: Number(r.fails) || 0, until: Number(r.until) || 0 })),
       bans: (banRows.results || []).map((r) => ({ ip: String(r.ip || ''), until: Number(r.until) || 0, note: r.note ? String(r.note) : '', actor: r.actor ? String(r.actor) : '' })),
+      /* Adresses ralenties par le plafond d'API ou par un compteur d'essais :
+         l'écran doit les nommer, avec de quoi bloquer franchement. Seule une
+         adresse complète porte le bouton ; une clé de compte ne le propose pas. */
+      blocked: blockRows.map((r) => {
+        const key = String(r.key || '');
+        const cut = key.indexOf(':');
+        const scope = cut > 0 ? key.slice(0, cut) : key;
+        const rest = cut > 0 ? key.slice(cut + 1) : '';
+        return { scope, ip: IP_RE.test(rest) ? rest : '', until: Number(r.reset) || 0 };
+      }),
       /* Trente jours : une barre par jour, le taux d'échec et la plus grosse
          boutique. */
       logins: [...byLoginDay.entries()].map(([day, n]) => ({ day, n })),
       loginStats: { ok: ok30, fail: fail30, rate: loginFailRate(ok30, fail30) },
       biggest: { shop: String((bigRow && bigRow.shop) || ''), bytes: Number(bigRow && bigRow.n) || 0 },
-      purgeAt: purgeRow ? Number(purgeRow.value) || 0 : 0,
-      codeRotatedAt: codeRow ? Number(codeRow.value) || 0 : 0,
+      purgeAt: Number(cfgValue('purgeAt')) || 0,
+      codeRotatedAt: Number(cfgValue('adminCodeRotatedAt')) || 0,
       mail: !!env.RESEND_API_KEY,
       mailFrom: env.MAIL_FROM ? String(env.MAIL_FROM) : '',
       sms: smsReady(env),
@@ -3461,7 +3503,22 @@ function tagOrigins(tag) {
   }
   return out;
 }
-function appCsp(cfg) {
+/* Les pages écrites sans aucun script dans le corps reçoivent la règle
+   stricte ; celles qui en portent un (présentation, /a4, /flyer) gardent la
+   même règle, mais acceptent ce script-là et lui seul. */
+const CSP_STRICT_PAGES = new Set([
+  '/', '/index.html', '/404', '/404.html',
+  '/confidentialite', '/confidentialite.html', '/confidentialite-en', '/confidentialite-en.html',
+  '/confidentialite-ar', '/confidentialite-ar.html',
+  '/conditions', '/conditions.html', '/conditions-en', '/conditions-en.html',
+  '/conditions-ar', '/conditions-ar.html',
+]);
+const CSP_INLINE_PAGES = new Set([
+  '/presentation', '/presentation.html', '/presentation-en', '/presentation-en.html',
+  '/presentation-ar', '/presentation-ar.html', '/a4', '/a4.html', '/flyer', '/flyer.html',
+]);
+const CSP_PAGES = new Set([...CSP_STRICT_PAGES, ...CSP_INLINE_PAGES]);
+function appCsp(cfg, inline) {
   const ads = new Set();
   if (cfg && cfg.ads) {
     for (const origin of ADS_ORIGINS) ads.add(origin);
@@ -3472,7 +3529,7 @@ function appCsp(cfg) {
   const extra = ads.size ? ' ' + [...ads].join(' ') : '';
   return [
     "default-src 'self'",
-    `script-src 'self'${extra}`,
+    `script-src 'self'${inline ? " 'unsafe-inline'" : ''}${extra}`,
     "style-src 'self' 'unsafe-inline'",
     `img-src 'self' data: blob:${extra}`,
     `connect-src 'self'${extra}`,
@@ -3590,17 +3647,18 @@ export default {
     copy.headers.set('strict-transport-security', 'max-age=31536000; includeSubDomains');
     copy.headers.set('x-permitted-cross-domain-policies', 'none');
     /* La page de l'application reçoit la même règle que l'administration.
-       Les autres pages écrites gardent la leur : /admin a la sienne, et /a4 ou
-       /flyer portent un script dans la page, qu'une règle stricte casserait.
-       La publicité est lue une fois par affichage de l'accueil, seulement
-       quand la page en a besoin pour ouvrir ses domaines. */
-    const appPage = cleanPath === '/' || cleanPath === '/index.html' || cleanPath === '/404' || cleanPath === '/404.html';
-    if (appPage && !copy.headers.has('content-security-policy')) {
+       Couvre l'accueil, la page 404, les six pages légales et les trois
+       présentations, plus /a4 et /flyer : ces trois-là portent un script dans
+       la page, la règle l'accepte sans ouvrir aucun domaine. /admin garde la
+       sienne. La publicité est lue une fois par affichage de l'accueil,
+       seulement quand la page en a besoin pour ouvrir ses domaines. */
+    if (CSP_PAGES.has(cleanPath) && !copy.headers.has('content-security-policy')) {
       let cfg = null;
-      if (env.DB && (cleanPath === '/' || cleanPath === '/index.html')) {
+      const indexes = cleanPath === '/' || cleanPath === '/index.html';
+      if (env.DB && indexes) {
         try { cfg = await readConfig(env); } catch { cfg = null; }
       }
-      copy.headers.set('content-security-policy', appCsp(cfg));
+      copy.headers.set('content-security-policy', appCsp(cfg, CSP_INLINE_PAGES.has(cleanPath)));
     }
     /* La page d'administration ne se laisse ni encadrer par un autre site ni
        exécuter d'autre script que le sien : une page piégée ne peut pas faire

@@ -280,6 +280,9 @@
         <h3>Adresses bloquées <span class="badge warn" id="ipBanCount">0</span></h3>
         <p class="hint" style="margin-top:0">Une adresse listée ici ne peut plus se connecter ni créer de compte jusqu’à sa date de fin. Les sessions déjà ouvertes restent valides : on ne coupe pas une caisse en pleine journée. Un blocage dure au plus 720 heures.</p>
         <div id="ipBanList"><p class="empty">—</p></div>
+        <h3 style="margin-top:18px">Ralenties par le plafond</h3>
+        <p class="hint" style="margin-top:0">Six cents appels d’API en dix minutes arrêtent une adresse jusqu’à la fin de la fenêtre. Elles sont nommées ici pour qu’un robot ne passe pas inaperçu : « Bloquer » refuse en plus toutes les connexions pendant un jour.</p>
+        <div id="throttleList"><p class="empty">—</p></div>
         <label for="ipBanAddr">Adresse IP</label>
         <input id="ipBanAddr" type="text" inputmode="text" placeholder="41.66.12.34" autocomplete="off" spellcheck="false">
         <label for="ipBanHours">Durée (heures)</label>
@@ -1155,6 +1158,20 @@
         [bytes(Number(c.stateBytes) + Number(c.historyBytes)), 'données des boutiques'],
         [bytes(Number(biggest.bytes) || 0), 'plus grosse boutique'],
       ].map(([v, l]) => `<div class="kpi"><b>${v}</b><span>${l}</span></div>`).join('');
+      const SLOW_LABEL = {
+        api: 'plafond d’appels',
+        'login-ip': 'essais depuis l’adresse',
+        'login-id': 'essais de connexion',
+        'login-user': 'essais sur le compte',
+        signup: 'inscriptions',
+        forgot: 'demandes de code',
+        captcha: 'défis',
+        admm: 'essais d’e-mail',
+      };
+      const slowed = d.blocked || [];
+      document.getElementById('throttleList').innerHTML = slowed.length
+        ? slowed.map((b) => `<div class="code"><div><b>${esc(b.ip || b.scope)}</b><div class="hint" style="margin:0">${esc(SLOW_LABEL[b.scope] || b.scope)}${b.ip ? '' : ' · clé de compte'}</div></div><div style="display:flex;gap:8px;align-items:center"><div class="hint" style="margin:0">jusqu’à ${when(b.until)}</div>${b.ip ? `<button class="btn small" type="button" data-ban-ip="${esc(b.ip)}">Bloquer</button>` : ''}</div></div>`).join('')
+        : '<p class="empty">Aucune adresse ralentie.</p>';
       const list = d.locks || [];
       document.getElementById('healthLocksCount').textContent = num(list.length);
       locks.innerHTML = list.length
@@ -1209,6 +1226,7 @@
       cards.innerHTML = '';
       tables.innerHTML = '<p class="empty">—</p>';
       locks.innerHTML = '<p class="empty">—</p>';
+      document.getElementById('throttleList').innerHTML = '<p class="empty">—</p>';
       mailState.className = 'hint err';
       mailState.textContent = 'Lecture impossible. Réessayez dans un instant.';
     }
@@ -1288,6 +1306,29 @@
       msg.className = 'hint err';
       msg.textContent = 'Adresse refusée ou non enregistrée. Vérifiez-la et réessayez.';
     } finally { btn.disabled = false; }
+  });
+
+  /* Une adresse ralentie se bloque d'un clic, sans la retaper. Le blocage
+     refuse toutes les connexions, pas seulement les appels d'API. */
+  document.getElementById('throttleList').addEventListener('click', async (e) => {
+    const btn = e.target.closest('button[data-ban-ip]');
+    if (!btn) return;
+    const ip = btn.dataset.banIp;
+    if (!confirm(`Refuser les connexions depuis ${ip} pendant 24 heures ?`)) return;
+    btn.disabled = true;
+    try {
+      const r = await fetch('/api/admin/ip-bans', {
+        method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ ip, hours: 24, note: 'plafond d’appels' }),
+      });
+      if (r.status === 401) { showLogin('Votre session a expiré. Entrez le code à nouveau.'); return; }
+      if (!r.ok) throw new Error();
+      toast('Adresse bloquée.');
+      await loadHealth();
+    } catch {
+      btn.disabled = false;
+      toast('Blocage impossible. Réessayez.');
+    }
   });
 
   document.getElementById('ipBanList').addEventListener('click', async (e) => {
