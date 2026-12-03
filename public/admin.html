@@ -1480,9 +1480,10 @@
       const d = await r.json().catch(() => ({}));
       if (r.status === 400) { msg.className = 'hint err'; msg.textContent = 'Le serveur demande la confirmation PURGER.'; return; }
       if (!r.ok) throw new Error();
-      msg.className = Number(d.failed) ? 'hint err' : 'hint ok';
-      msg.textContent = Number(d.failed)
-        ? `${num(d.purged)} boutique(s) effacée(s), ${num(d.failed)} non effacée(s) : le serveur a refusé. Réessayez.`
+      const stuck = Array.isArray(d.failed) ? d.failed : [];
+      msg.className = stuck.length ? 'hint err' : 'hint ok';
+      msg.textContent = stuck.length
+        ? `${num(d.purged)} boutique(s) effacée(s), ${num(stuck.length)} non effacée(s) : ${stuck.slice(0, 3).join(', ')}. Réessayez.`
         : Number(d.purged)
           ? `${num(d.purged)} boutique(s) effacée(s) pour de bon.`
           : 'Rien à purger : aucune boutique supprimée depuis ce délai.';

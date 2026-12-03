@@ -1048,9 +1048,9 @@ async function purgeExpired(env) {
     }
     /* Une boutique que la base refuse de purger ne doit pas disparaître en
        silence : elle reste à retenter, et le journal le dit. */
-    if (gone && gone.failed) {
+    if (gone && gone.failed.length) {
       await adminLog(env, 'entretien', 'purge-failed', null,
-        `${gone.failed} boutique(s) non purgée(s) (>${DELETED_KEEP_DAYS} j)`);
+        `${gone.failed.length} non purgée(s) : ${gone.failed.join(' · ').slice(0, 300)}`);
     }
     /* La date d'entretien n'est écrite qu'après le travail : un lot en panne
        est retenté à la requête suivante, pas repoussé de vingt-quatre heures. */
@@ -1073,14 +1073,25 @@ const DELETED_KEEP_DAYS = 30;
    d'administration reste : il appartient au serveur et ne dit ni mot de passe
    ni code. */
 async function purgeDeletedShops(env, cutoff) {
-  const ids = [];
+  const shops = [];
   try {
-    const q = await env.DB.prepare('SELECT id FROM users WHERE COALESCE(deleted, 0) = 1 AND COALESCE(deleted_at, 0) < ?').bind(cutoff).all();
-    for (const r of q.results || []) ids.push(String(r.id));
+    /* Le nom vient de l'état, encore présent à ce moment : la ligne
+       « purge-failed » nomme la boutique qui résiste, pas un identifiant. */
+    const q = await env.DB.prepare('SELECT u.id, s.json FROM users u LEFT JOIN state s ON s.user_id = u.id WHERE COALESCE(u.deleted, 0) = 1 AND COALESCE(u.deleted_at, 0) < ?').bind(cutoff).all();
+    for (const r of q.results || []) {
+      const id = String(r.id || '');
+      if (!id) continue;
+      let name = '';
+      try { const s = JSON.parse(String(r.json || '{}')); if (s && s.shop) name = String(s.shop).slice(0, 60); } catch {}
+      shops.push({ id, name: name || id });
+    }
   } catch { return null; }
   let purged = 0;
-  let failed = 0;
-  for (const id of ids) {
+  /* Noms des boutiques que la base a refusées : le journal et la page les
+     nomment, pour qu'on sache laquelle résiste. */
+  const failed = [];
+  for (const shop of shops) {
+    const id = shop.id;
     try {
       await env.DB.batch([
         env.DB.prepare('DELETE FROM state WHERE user_id = ?').bind(id),
@@ -1099,9 +1110,9 @@ async function purgeDeletedShops(env, cutoff) {
       ]);
       purged += 1;
     } catch {
-      /* La boutique reste : elle sera retentée, et le journal dira combien
-         de boutiques ont résisté au lieu de les laisser disparaître. */
-      failed += 1;
+      /* La boutique reste : elle sera retentée, et le journal la nomme au
+         lieu de la laisser disparaître. */
+      failed.push(shop.name);
     }
   }
   return { purged, failed };
@@ -2883,7 +2894,7 @@ async function api(request, env, url, ctx) {
     await adminLog(env, admin.email, 'purge-deleted', null, `${result.purged} boutique(s) purgée(s) (>${days} j)`);
     /* Un lot refusé laisse une ligne au journal, et l'administration le voit
        dans la réponse : une purge à moitié faite ne passe pas pour finie. */
-    if (result.failed) await adminLog(env, admin.email, 'purge-failed', null, `${result.failed} boutique(s) non purgée(s) (>${days} j)`);
+    if (result.failed.length) await adminLog(env, admin.email, 'purge-failed', null, `${result.failed.length} non purgée(s) : ${result.failed.join(' · ').slice(0, 300)}`);
     dropHealthCache();
     return json({ ok: true, purged: result.purged, failed: result.failed, days });
   }
@@ -4001,8 +4012,9 @@ export default {
     if (url.pathname.startsWith('/api/')) {
       if (!env.DB) return json({ error: 'database' }, 500);
       await ensureSchema(env);
-      /* Nettoyage quotidien, sans cron à configurer : lancé en arrière-plan
-         pour ne pas retarder la réponse. */
+      /* Nettoyage quotidien à la requête (le cron ne tourne que sur un
+         déploiement Wrangler) : lancé en arrière-plan pour ne pas retarder
+         la réponse. */
       if (ctx && ctx.waitUntil) ctx.waitUntil(purgeExpired(env));
       /* Stripe n'envoie ni cookie ni origine : c'est sa signature qui protège
          le webhook, pas le contrôle d'origine. */
@@ -4099,5 +4111,14 @@ export default {
       copy.headers.set('x-robots-tag', 'noindex, nofollow');
     }
     return copy;
+  },
+
+  /* Cron quotidien (`triggers.crons` dans wrangler.jsonc) : l'entretien part
+     même sans visite, à la minute près, sur un déploiement Wrangler.
+     L'hébergement Sites ne reprend pas `triggers` : là, c'est la requête qui
+     fait le même nettoyage. En local, `npm run dev` ajoute
+     `--test-scheduled`, donc `GET /__scheduled?cron=0+3+*+*+*` le déclenche. */
+  async scheduled(event, env) {
+    await purgeExpired(env);
   },
 };

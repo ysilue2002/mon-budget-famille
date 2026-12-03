@@ -132,6 +132,19 @@ async function ready() {
 }
 
 async function pages() {
+    /* Cron quotidien : la déclaration et le branchement vont ensemble. Sans
+       la déclaration, l'entretien ne part que sur une visite. */
+    const wrangler = fs.readFileSync(path.join(ROOT, 'wrangler.jsonc'), 'utf8');
+    const crons = (wrangler.match(/"crons"\s*:\s*\[([^\]]*)\]/) || [])[1] || '';
+    check('cron quotidien · déclaré', /"0 \d{1,2} \* \* \*"/.test(crons), crons.trim() || 'aucun cron');
+    const workerSrc = fs.readFileSync(path.join(ROOT, 'worker.js'), 'utf8');
+    check('cron quotidien · entretien branché',
+        /async scheduled\s*\(/.test(workerSrc) && /purgeExpired\(env\)/.test(workerSrc),
+        'scheduled → purgeExpired');
+    const devScript = (JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).scripts || {}).dev || '';
+    check('cron quotidien · réveil local', /--test-scheduled/.test(devScript),
+        devScript || 'npm run dev sans --test-scheduled');
+
     check('accueil', (await get('/')).status === 200);
 
     for (const [url, lang, dir] of LEGAL) {
@@ -482,8 +495,8 @@ async function audience() {
     });
     const purgeNowBody = purgeNow.ok ? await purgeNow.json().catch(() => null) : null;
     check('purge définitive · boutique effacée',
-        purgeNow.status === 200 && Number(purgeNowBody?.purged) === 1 && Number(purgeNowBody?.failed) === 0,
-        `HTTP ${purgeNow.status} · ${purgeNowBody?.purged} purge(s) · ${purgeNowBody?.failed} échec(s)`);
+        purgeNow.status === 200 && Number(purgeNowBody?.purged) === 1 && (purgeNowBody?.failed || []).length === 0,
+        `HTTP ${purgeNow.status} · ${purgeNowBody?.purged} purge(s) · ${(purgeNowBody?.failed || []).length} échec(s)`);
     const goneRestore = await fetch(`${BASE}/api/admin/restore-shop`, {
         method: 'POST', headers: { 'content-type': 'application/json', cookie: jar },
         body: JSON.stringify({ id: 'check-noshop', confirm: 'RESTAURER' }),

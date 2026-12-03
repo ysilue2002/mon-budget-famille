@@ -23,5 +23,12 @@
       "database_id": "00000000-0000-0000-0000-000000000000"
     }
   ],
-  "observability": { "enabled": true }
+  "observability": { "enabled": true },
+  // Entretien quotidien à 3 h (UTC) : `scheduled()` dans worker.js lance le
+  // même nettoyage qu'une requête. Le cron part sur un déploiement Wrangler et
+  // s'essaie en local avec `npm run dev` (`--test-scheduled`, puis
+  // GET /__scheduled?cron=0+3+*+*+*). L'hébergement Sites ne reprend pas
+  // `triggers` : là, c'est la requête qui fait l'entretien, au plus une fois
+  // par jour et par base (`app_config.purgeAt`).
+  "triggers": { "crons": ["0 3 * * *"] }
 }

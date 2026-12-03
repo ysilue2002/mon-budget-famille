@@ -12,7 +12,7 @@
     "icons": "node scripts/icons.js",
     "check:cache": "node scripts/cache.js --check",
     "deploy:prepare": "npm run cache && node scripts/site-url.mjs --check && node scripts/cache.js --check && node --test test/cache.test.mjs",
-    "dev": "node scripts/site-url.mjs && node scripts/minify.js && node scripts/cache.js && wrangler dev",
+    "dev": "node scripts/site-url.mjs && node scripts/minify.js && node scripts/cache.js && wrangler dev --test-scheduled",
     "test": "node --test",
     "check-local": "node scripts/check-local.mjs",
     "dev:reset": "node -e \"require('node:fs').rmSync('.wrangler/state',{recursive:true,force:true})\"",

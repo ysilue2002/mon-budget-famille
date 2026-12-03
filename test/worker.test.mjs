@@ -33,7 +33,7 @@ function fakeDb({ ids = [], fail = false, failFor = [] } = {}) {
       async all() {
         log.push({ sql, args: s.args, call: 'all' });
         if (fail) throw new Error('db');
-        return { results: /^SELECT id FROM users/.test(sql) ? ids.map((id) => ({ id })) : [] };
+        return { results: /FROM users u LEFT JOIN state/.test(sql) ? ids.map((id) => ({ id, json: null })) : [] };
       },
       async run() { log.push({ sql, args: s.args, call: 'run' }); return { success: true }; },
     };
@@ -63,7 +63,7 @@ test('purge automatique · seuil de trente jours et journal', async () => {
   const { env, log } = fakeDb({ ids: ['old-shop', 'bad-shop'], failFor: ['bad-shop'] });
   const before = Date.now();
   await purgeExpired(env);
-  const pick = log.find((x) => /^SELECT id FROM users/.test(x.sql));
+  const pick = log.find((x) => /FROM users u LEFT JOIN state/.test(x.sql));
   assert.ok(pick, 'la purge automatique a interrogé les boutiques supprimées');
   const wait = before - Number(pick.args[0]);
   assert.ok(Math.abs(wait - DELETED_KEEP_DAYS * 86400000) < 5000,
@@ -75,9 +75,10 @@ test('purge automatique · seuil de trente jours et journal', async () => {
     'la table docs n’existe pas : elle ne doit jamais être citée');
   assert.ok(log.some((x) => /^INSERT INTO admin_log/.test(x.sql) && x.args[1] === 'entretien' && x.args[2] === 'purge-deleted'),
     'l’entretien laisse une ligne au journal');
-  /* Un lot refusé ne disparaît pas en silence : le journal le dit. */
-  assert.ok(log.some((x) => /^INSERT INTO admin_log/.test(x.sql) && x.args[2] === 'purge-failed'),
-    'la boutique refusée laisse une ligne « purge-failed »');
+  /* Un lot refusé ne disparaît pas en silence : le journal le nomme. */
+  assert.ok(log.some((x) => /^INSERT INTO admin_log/.test(x.sql) && x.args[2] === 'purge-failed'
+    && String(x.args[4]).includes('bad-shop')),
+    'la boutique refusée est nommée dans « purge-failed »');
   /* La date d’entretien n’est écrite qu’après le travail : un lot en panne
      doit être retenté, pas repoussé de vingt-quatre heures. */
   const batchAt = log.findIndex((x) => x.call === 'batch');
@@ -92,8 +93,8 @@ test('purge automatique · seuil de trente jours et journal', async () => {
 test('purge · le compte part en dernier, jamais le journal', async () => {
   const { env, log } = fakeDb({ ids: ['gone-1'] });
   const at = Date.now() - 31 * 86400000;
-  assert.deepEqual(await purgeDeletedShops(env, at), { purged: 1, failed: 0 });
-  assert.equal(log.find((x) => /^SELECT id FROM users/.test(x.sql)).args[0], at);
+  assert.deepEqual(await purgeDeletedShops(env, at), { purged: 1, failed: [] });
+  assert.equal(log.find((x) => /FROM users u LEFT JOIN state/.test(x.sql)).args[0], at);
   const batch = log.filter((x) => x.call === 'batch');
   assert.equal(batch.length, 1, 'une seule transaction par boutique');
   const stmts = batch[0].sqls;
@@ -106,7 +107,7 @@ test('purge · le compte part en dernier, jamais le journal', async () => {
 
 test('purge · rien à effacer, rien n’est touché', async () => {
   const { env, log } = fakeDb();
-  assert.deepEqual(await purgeDeletedShops(env, Date.now()), { purged: 0, failed: 0 });
+  assert.deepEqual(await purgeDeletedShops(env, Date.now()), { purged: 0, failed: [] });
   assert.deepEqual(effaces(log), []);
 });
 
@@ -117,7 +118,7 @@ test('purge · base en panne, aucune fausse réussite', async () => {
 
 test('purge · un lot refusé est compté, jamais caché', async () => {
   const { env } = fakeDb({ ids: ['gone-1'], failFor: ['gone-1'] });
-  assert.deepEqual(await purgeDeletedShops(env, Date.now()), { purged: 0, failed: 1 });
+  assert.deepEqual(await purgeDeletedShops(env, Date.now()), { purged: 0, failed: ['gone-1'] });
 });
 
 const OWNER = 'owner-1';
