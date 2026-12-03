@@ -111,7 +111,7 @@ let schemaReady;
 function ensureSchema(env) {
   if (schemaReady) return schemaReady;
   schemaReady = env.DB.batch([
-    env.DB.prepare('CREATE TABLE IF NOT EXISTS users (id TEXT PRIMARY KEY, email TEXT UNIQUE, phone TEXT, phone_digits TEXT, pass TEXT NOT NULL, salt TEXT NOT NULL, created INTEGER NOT NULL)'),
+    env.DB.prepare('CREATE TABLE IF NOT EXISTS users (id TEXT PRIMARY KEY, email TEXT UNIQUE, phone TEXT, phone_digits TEXT, pass TEXT NOT NULL, salt TEXT NOT NULL, created INTEGER NOT NULL, deleted INTEGER NOT NULL DEFAULT 0, deleted_at INTEGER)'),
     env.DB.prepare('CREATE TABLE IF NOT EXISTS sessions (token TEXT PRIMARY KEY, user_id TEXT NOT NULL, expires INTEGER NOT NULL)'),
     env.DB.prepare('CREATE TABLE IF NOT EXISTS state (user_id TEXT PRIMARY KEY, json TEXT NOT NULL, rev INTEGER NOT NULL DEFAULT 1, updated INTEGER NOT NULL)'),
     env.DB.prepare('CREATE TABLE IF NOT EXISTS resets (token TEXT PRIMARY KEY, user_id TEXT NOT NULL, created INTEGER NOT NULL, expires INTEGER NOT NULL, used INTEGER NOT NULL DEFAULT 0)'),
@@ -165,8 +165,8 @@ function ensureSchema(env) {
       // Migration atomique : tout réussit ou rien ne change.
       await env.DB.batch([
         env.DB.prepare('DROP TABLE IF EXISTS users_new'),
-        env.DB.prepare('CREATE TABLE users_new (id TEXT PRIMARY KEY, email TEXT UNIQUE, phone TEXT, phone_digits TEXT, pass TEXT NOT NULL, salt TEXT NOT NULL, created INTEGER NOT NULL)'),
-        env.DB.prepare('INSERT INTO users_new (id, email, phone, phone_digits, pass, salt, created) SELECT id, email, phone, phone_digits, pass, salt, created FROM users'),
+        env.DB.prepare('CREATE TABLE users_new (id TEXT PRIMARY KEY, email TEXT UNIQUE, phone TEXT, phone_digits TEXT, pass TEXT NOT NULL, salt TEXT NOT NULL, created INTEGER NOT NULL, deleted INTEGER NOT NULL DEFAULT 0, deleted_at INTEGER)'),
+        env.DB.prepare('INSERT INTO users_new (id, email, phone, phone_digits, pass, salt, created, deleted, deleted_at) SELECT id, email, phone, phone_digits, pass, salt, created, 0, NULL FROM users'),
         env.DB.prepare('DROP TABLE users'),
         env.DB.prepare('ALTER TABLE users_new RENAME TO users'),
       ]);
@@ -207,6 +207,11 @@ function ensureSchema(env) {
     /* Compte protégé : le commerçant choisit une fenêtre de session de sept
        jours au lieu de trente. */
     try { await env.DB.prepare('ALTER TABLE users ADD COLUMN guarded INTEGER NOT NULL DEFAULT 0').run(); } catch {}
+    /* Suppression douce : une boutique supprimée depuis l'administration
+       reste dans la base, marquée, pour pouvoir être rétablie. Elle ne peut
+       plus se connecter et n'apparaît plus dans les listes. */
+    try { await env.DB.prepare('ALTER TABLE users ADD COLUMN deleted INTEGER NOT NULL DEFAULT 0').run(); } catch {}
+    try { await env.DB.prepare('ALTER TABLE users ADD COLUMN deleted_at INTEGER').run(); } catch {}
     /* Codes d'activation : date de validité et date d'utilisation, pour
        n'accepter un code qu'un temps et savoir qui s'en est servi. */
     try { await env.DB.prepare('ALTER TABLE premium_codes ADD COLUMN expires INTEGER').run(); } catch {}
@@ -238,7 +243,7 @@ async function currentUser(request, env) {
     `SELECT s.user_id AS id, u.email, u.phone, u.phone_verified, u.name, u.owner_id, u.role, u.perms, u.totp_on, u.guarded, s.expires, s.created,
        CASE WHEN u.owner_id IS NULL THEN COALESCE(u.premium_until, 0)
             ELSE COALESCE((SELECT o.premium_until FROM users o WHERE o.id = u.owner_id), 0) END AS premium_until
-     FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token = ?`,
+     FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token = ? AND COALESCE(u.deleted, 0) = 0`,
   ).bind(hash).first();
   if (!row) return null;
   const now = Date.now();
@@ -398,7 +403,7 @@ async function maybePremiumReminder(env, origin) {
   if (!claim.meta || !claim.meta.changes) return;
   const now = Date.now();
   const soon = await env.DB.prepare(
-    'SELECT id, email, premium_until FROM users WHERE owner_id IS NULL AND premium_until > ? AND premium_until < ? AND email IS NOT NULL AND COALESCE(premium_reminded, 0) <> premium_until LIMIT 10',
+    'SELECT id, email, premium_until FROM users WHERE owner_id IS NULL AND COALESCE(deleted, 0) = 0 AND premium_until > ? AND premium_until < ? AND email IS NOT NULL AND COALESCE(premium_reminded, 0) <> premium_until LIMIT 10',
   ).bind(now, now + 7 * 86400000).all();
   for (const u of soon.results || []) {
     /* Réservation par boutique : deux ouvertures simultanées n'envoient
@@ -1012,8 +1017,6 @@ async function purgeExpired(env) {
   try {
     const last = await env.DB.prepare("SELECT value FROM app_config WHERE key = 'purgeAt'").first();
     if (last && now - Number(last.value) < 86400000) return;
-    await env.DB.prepare("INSERT INTO app_config (key, value) VALUES ('purgeAt', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
-      .bind(String(now)).run();
     await env.DB.batch([
       env.DB.prepare('DELETE FROM sessions WHERE expires < ?').bind(now),
       env.DB.prepare('DELETE FROM resets WHERE expires < ?').bind(now),
@@ -1031,10 +1034,77 @@ async function purgeExpired(env) {
       env.DB.prepare('DELETE FROM ip_bans WHERE until < ?').bind(now),
       env.DB.prepare('DELETE FROM login_challenges WHERE expires < ?').bind(now),
     ]);
+    /* Boutiques supprimées depuis plus de trente jours : l'entretien les efface
+       pour de bon, sans geste de l'administration. Une boutique récente reste
+       rétablissable. Le journal garde la trace du nettoyage. */
+    /* Les compteurs de la santé lisent les sessions et les boutiques : le lot
+       ci-dessus les change, donc le cache tombe même quand aucune boutique
+       n'est effacée. Il restait sinon périmé jusqu'à la minute suivante. */
+    dropHealthCache();
+    const gone = await purgeDeletedShops(env, now - DELETED_KEEP_DAYS * 86400000);
+    if (gone && gone.purged) {
+      await adminLog(env, 'entretien', 'purge-deleted', null,
+        `${gone.purged} boutique(s) purgée(s) (>${DELETED_KEEP_DAYS} j)`);
+    }
+    /* Une boutique que la base refuse de purger ne doit pas disparaître en
+       silence : elle reste à retenter, et le journal le dit. */
+    if (gone && gone.failed) {
+      await adminLog(env, 'entretien', 'purge-failed', null,
+        `${gone.failed} boutique(s) non purgée(s) (>${DELETED_KEEP_DAYS} j)`);
+    }
+    /* La date d'entretien n'est écrite qu'après le travail : un lot en panne
+       est retenté à la requête suivante, pas repoussé de vingt-quatre heures. */
+    await env.DB.prepare("INSERT INTO app_config (key, value) VALUES ('purgeAt', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
+      .bind(String(now)).run();
   } catch (e) {
     /* Un entretien raté ne doit jamais faire échouer la requête du commerçant. */
     console.warn('purge', e && e.message);
   }
+}
+
+/* Délai pendant lequel une boutique supprimée reste rétablissable. Passé ce
+   délai, l'entretien quotidien l'efface pour de bon. */
+const DELETED_KEEP_DAYS = 30;
+/* Suppression définitive d'une boutique supprimée avant `cutoff` : tout ce qui
+   lui appartient (état, versions, copies de factures, paiements, sessions,
+   codes d'accès, journal de sécurité, codes Premium qui lui étaient réservés,
+   invitations) part avec elle, en un seul lot transactionnel par boutique.
+   Un lot en échec ne laisse donc rien à moitié effacé. Le journal
+   d'administration reste : il appartient au serveur et ne dit ni mot de passe
+   ni code. */
+async function purgeDeletedShops(env, cutoff) {
+  const ids = [];
+  try {
+    const q = await env.DB.prepare('SELECT id FROM users WHERE COALESCE(deleted, 0) = 1 AND COALESCE(deleted_at, 0) < ?').bind(cutoff).all();
+    for (const r of q.results || []) ids.push(String(r.id));
+  } catch { return null; }
+  let purged = 0;
+  let failed = 0;
+  for (const id of ids) {
+    try {
+      await env.DB.batch([
+        env.DB.prepare('DELETE FROM state WHERE user_id = ?').bind(id),
+        env.DB.prepare('DELETE FROM state_history WHERE user_id = ?').bind(id),
+        env.DB.prepare('DELETE FROM public_docs WHERE user_id = ?').bind(id),
+        env.DB.prepare('DELETE FROM payments WHERE user_id = ?').bind(id),
+        env.DB.prepare('DELETE FROM sessions WHERE user_id = ?').bind(id),
+        env.DB.prepare('DELETE FROM resets WHERE user_id = ?').bind(id),
+        env.DB.prepare('DELETE FROM reset_codes WHERE user_id = ?').bind(id),
+        env.DB.prepare('DELETE FROM phone_codes WHERE user_id = ?').bind(id),
+        env.DB.prepare('DELETE FROM mail_log WHERE user_id = ?').bind(id),
+        env.DB.prepare('DELETE FROM security_log WHERE user_id = ?').bind(id),
+        env.DB.prepare('DELETE FROM premium_codes WHERE for_user = ? OR used_by = ?').bind(id, id),
+        env.DB.prepare('DELETE FROM invites WHERE owner_id = ?').bind(id),
+        env.DB.prepare('DELETE FROM users WHERE id = ? AND COALESCE(deleted, 0) = 1').bind(id),
+      ]);
+      purged += 1;
+    } catch {
+      /* La boutique reste : elle sera retentée, et le journal dira combien
+         de boutiques ont résisté au lieu de les laisser disparaître. */
+      failed += 1;
+    }
+  }
+  return { purged, failed };
 }
 
 async function readBody(request) {
@@ -1525,7 +1595,7 @@ async function api(request, env, url, ctx) {
     const months = Math.max(1, Math.min(12, Number(pay.months) || 1));
     await env.DB.prepare('UPDATE users SET premium_until = MAX(?, COALESCE(premium_until, 0)) + ?, premium_reminded = 0 WHERE id = ?')
       .bind(Date.now(), months * PREMIUM_MONTH_MS, pay.user_id).run();
-    const fresh = await env.DB.prepare('SELECT premium_until, email, phone FROM users WHERE id = ?').bind(pay.user_id).first();
+    const fresh = await env.DB.prepare('SELECT premium_until, email, phone FROM users WHERE id = ? AND COALESCE(deleted, 0) = 0').bind(pay.user_id).first();
     const until = Number(fresh && fresh.premium_until) || 0;
     const mailed = await sendReceiptMail(env, fresh && fresh.email, { shop: '', months, amount: Number(pay.amount) || 0, ref, until });
     await adminLog(env, provider, 'payment', (fresh && (fresh.email || fresh.phone)) || pay.user_id, `${months} mois · ${pay.amount} FCFA · ${ref} · automatique`);
@@ -1552,7 +1622,7 @@ async function api(request, env, url, ctx) {
            idempotent, un mois n'est jamais offert deux fois. */
         const seen = await env.DB.prepare('SELECT id FROM payments WHERE id = ?').bind(eventId).first();
         if (!seen) {
-          const row = await env.DB.prepare('SELECT email FROM users WHERE id = ? AND owner_id IS NULL').bind(userId).first();
+          const row = await env.DB.prepare('SELECT email FROM users WHERE id = ? AND owner_id IS NULL AND COALESCE(deleted, 0) = 0').bind(userId).first();
           if (row) {
             await env.DB.batch([
               /* MAX(...) en SQL : deux webhooks simultanés ne s'écrasent pas. */
@@ -1561,7 +1631,7 @@ async function api(request, env, url, ctx) {
               env.DB.prepare("INSERT INTO payments (id, ref, user_id, months, amount, method, status, created, paid_at, actor, note) VALUES (?, ?, ?, ?, ?, 'card', 'paid', ?, ?, 'Stripe', ?)")
                 .bind(eventId, String(obj.id || ''), userId, months, Math.round(Number(obj.amount_total) || 0), Date.now(), Date.now(), 'carte'),
             ]);
-            const paidRow = await env.DB.prepare('SELECT premium_until FROM users WHERE id = ?').bind(userId).first();
+            const paidRow = await env.DB.prepare('SELECT premium_until FROM users WHERE id = ? AND COALESCE(deleted, 0) = 0').bind(userId).first();
             await sendReceiptMail(env, row.email, { shop: '', months, amount: Math.round(Number(obj.amount_total) || 0), ref: String(obj.id || eventId), until: Number(paidRow && paidRow.premium_until) || 0 });
             await adminLog(env, 'Stripe', 'payment', row.email || userId, `${months} mois par carte · ${Math.round(Number(obj.amount_total) || 0)} FCFA`);
           }
@@ -1585,12 +1655,12 @@ async function api(request, env, url, ctx) {
     if (phone && !validPhone(phone)) return json({ error: 'phone' }, 400);
     if (!validPass(password)) return json({ error: 'password' }, 400);
     if (email) {
-      const exists = await env.DB.prepare('SELECT id FROM users WHERE email = ?').bind(email).first();
+      const exists = await env.DB.prepare('SELECT id FROM users WHERE email = ? AND COALESCE(deleted, 0) = 0').bind(email).first();
       if (exists) return json({ error: 'exists' }, 409);
     }
     const phoneDigits = phone ? digitsOf(phone) : null;
     if (phoneDigits) {
-      const samePhone = await env.DB.prepare('SELECT id FROM users WHERE phone_digits = ?').bind(phoneDigits).first();
+      const samePhone = await env.DB.prepare('SELECT id FROM users WHERE phone_digits = ? AND COALESCE(deleted, 0) = 0').bind(phoneDigits).first();
       if (samePhone) return json({ error: 'phone_taken' }, 409);
     }
     const id = crypto.randomUUID();
@@ -1601,7 +1671,7 @@ async function api(request, env, url, ctx) {
        première vraie vente du filleul, pas la simple inscription. */
     let refBy = null;
     if (src.startsWith('p-')) {
-      const inviter = await env.DB.prepare('SELECT id FROM users WHERE ref_code = ?').bind(src.slice(2).toUpperCase()).first();
+      const inviter = await env.DB.prepare('SELECT id FROM users WHERE ref_code = ? AND COALESCE(deleted, 0) = 0').bind(src.slice(2).toUpperCase()).first();
       if (inviter) refBy = inviter.id;
     }
     await env.DB.prepare('INSERT INTO users (id, email, phone, phone_digits, pass, salt, created, src, ref_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)').bind(id, email || null, phone || null, phoneDigits, pass, salt, Date.now(), src || null, refBy).run();
@@ -1669,18 +1739,18 @@ async function api(request, env, url, ctx) {
     const password = String(body.password || '');
     let user = null;
     if (identifier.includes('@')) {
-      user = await env.DB.prepare('SELECT * FROM users WHERE email = ?').bind(identifier.toLowerCase()).first();
+      user = await env.DB.prepare('SELECT * FROM users WHERE email = ? AND COALESCE(deleted, 0) = 0').bind(identifier.toLowerCase()).first();
     } else {
       const digits = digitsOf(identifier);
       if (digits.length >= 8) {
-        user = await env.DB.prepare('SELECT * FROM users WHERE phone_digits = ?').bind(digits).first();
+        user = await env.DB.prepare('SELECT * FROM users WHERE phone_digits = ? AND COALESCE(deleted, 0) = 0').bind(digits).first();
         if (!user) {
-          const rows = await env.DB.prepare('SELECT * FROM users WHERE phone_digits LIKE ?').bind('%' + digits).all();
+          const rows = await env.DB.prepare('SELECT * FROM users WHERE phone_digits LIKE ? AND COALESCE(deleted, 0) = 0').bind('%' + digits).all();
           const list = rows.results || [];
           if (list.length === 1) user = list[0];
         }
         if (!user) {
-          const old = await env.DB.prepare('SELECT * FROM users WHERE phone_digits IS NULL').all();
+          const old = await env.DB.prepare('SELECT * FROM users WHERE phone_digits IS NULL AND COALESCE(deleted, 0) = 0').all();
           const match = (old.results || []).filter((u) => digitsOf(u.phone) === digits || digitsOf(u.phone).endsWith(digits));
           if (match.length === 1) user = match[0];
         }
@@ -1754,15 +1824,15 @@ async function api(request, env, url, ctx) {
     if (ident.includes('@')) {
       const email = ident.toLowerCase();
       if (!validEmail(email)) return json(shape);
-      user = await env.DB.prepare('SELECT id, email, phone FROM users WHERE email = ?').bind(email).first();
+      user = await env.DB.prepare('SELECT id, email, phone FROM users WHERE email = ? AND COALESCE(deleted, 0) = 0').bind(email).first();
     } else {
       /* Même tolérance qu'à la connexion : le numéro complet, ou sa fin quand
          elle ne désigne qu'un seul compte. */
       const digits = digitsOf(ident);
       if (digits.length < 8) return json(shape);
-      user = await env.DB.prepare('SELECT id, email, phone FROM users WHERE phone_digits = ?').bind(digits).first();
+      user = await env.DB.prepare('SELECT id, email, phone FROM users WHERE phone_digits = ? AND COALESCE(deleted, 0) = 0').bind(digits).first();
       if (!user) {
-        const rows = await env.DB.prepare('SELECT id, email, phone FROM users WHERE phone_digits LIKE ?').bind('%' + digits).all();
+        const rows = await env.DB.prepare('SELECT id, email, phone FROM users WHERE phone_digits LIKE ? AND COALESCE(deleted, 0) = 0').bind('%' + digits).all();
         const found = rows.results || [];
         if (found.length === 1) user = found[0];
       }
@@ -2017,19 +2087,19 @@ async function api(request, env, url, ctx) {
       } catch { return 0; }
     };
     const counts = {
-      owners: await one('SELECT COUNT(*) AS n FROM users WHERE owner_id IS NULL'),
-      staff: await one('SELECT COUNT(*) AS n FROM users WHERE owner_id IS NOT NULL'),
+      owners: await one('SELECT COUNT(*) AS n FROM users WHERE owner_id IS NULL AND COALESCE(deleted, 0) = 0'),
+      staff: await one('SELECT COUNT(*) AS n FROM users WHERE owner_id IS NOT NULL AND COALESCE(deleted, 0) = 0'),
       active7: await one('SELECT COUNT(*) AS n FROM state WHERE updated > ?', now - 7 * day),
-      premium: await one('SELECT COUNT(*) AS n FROM users WHERE owner_id IS NULL AND premium_until > ?', now),
+      premium: await one('SELECT COUNT(*) AS n FROM users WHERE owner_id IS NULL AND COALESCE(deleted, 0) = 0 AND premium_until > ?', now),
       /* Premium qui se termine sous sept jours : à prévenir avant la coupure. */
-      premiumSoon: await one('SELECT COUNT(*) AS n FROM users WHERE owner_id IS NULL AND premium_until > ? AND premium_until < ?', now, now + 7 * day),
-      newToday: await one('SELECT COUNT(*) AS n FROM users WHERE owner_id IS NULL AND created > ?', now - day),
-      new7: await one('SELECT COUNT(*) AS n FROM users WHERE owner_id IS NULL AND created > ?', now - 7 * day),
+      premiumSoon: await one('SELECT COUNT(*) AS n FROM users WHERE owner_id IS NULL AND COALESCE(deleted, 0) = 0 AND premium_until > ? AND premium_until < ?', now, now + 7 * day),
+      newToday: await one('SELECT COUNT(*) AS n FROM users WHERE owner_id IS NULL AND COALESCE(deleted, 0) = 0 AND created > ?', now - day),
+      new7: await one('SELECT COUNT(*) AS n FROM users WHERE owner_id IS NULL AND COALESCE(deleted, 0) = 0 AND created > ?', now - 7 * day),
       sales: await one("SELECT COALESCE(SUM(json_array_length(json_extract(json,'$.sales'))), 0) AS n FROM state"),
       docs: await one("SELECT COALESCE(SUM(json_array_length(json_extract(json,'$.docs'))), 0) AS n FROM state"),
     };
     /* Inscriptions des quatorze derniers jours : une barre par jour. */
-    const signupRows = await env.DB.prepare('SELECT created FROM users WHERE owner_id IS NULL AND created > ?').bind(now - 13 * day).all();
+    const signupRows = await env.DB.prepare('SELECT created FROM users WHERE owner_id IS NULL AND COALESCE(deleted, 0) = 0 AND created > ?').bind(now - 13 * day).all();
     const byDay = new Map();
     for (let i = 13; i >= 0; i -= 1) byDay.set(new Date(now - i * day).toISOString().slice(0, 10), 0);
     for (const r of signupRows.results || []) {
@@ -2137,7 +2207,7 @@ async function api(request, env, url, ctx) {
     await tooMany(env, 'adreset:' + (admin ? admin.email : user.id), 40, 60 * 60000);
     const body = await readBody(request);
     const id = String(body.id || '');
-    const target = await env.DB.prepare('SELECT id FROM users WHERE id = ?').bind(id).first();
+    const target = await env.DB.prepare('SELECT id FROM users WHERE id = ? AND COALESCE(deleted, 0) = 0').bind(id).first();
     if (!target) return json({ error: 'user' }, 404);
     const code = newResetCode();
     const expires = Date.now() + 30 * 60000;
@@ -2160,7 +2230,7 @@ async function api(request, env, url, ctx) {
     if (await blocked(env, 'adtotp:' + actor, 20)) return json({ error: 'slow' }, 429);
     await tooMany(env, 'adtotp:' + actor, 20, 60 * 60000);
     const body = await readBody(request);
-    const target = await env.DB.prepare('SELECT id, email, phone, totp_on FROM users WHERE id = ?').bind(String(body.id || '')).first();
+    const target = await env.DB.prepare('SELECT id, email, phone, totp_on FROM users WHERE id = ? AND COALESCE(deleted, 0) = 0').bind(String(body.id || '')).first();
     if (!target) return json({ error: 'user' }, 404);
     await env.DB.batch([
       env.DB.prepare('UPDATE users SET totp_secret = NULL, totp_on = 0, totp_last = 0 WHERE id = ?').bind(target.id),
@@ -2180,7 +2250,7 @@ async function api(request, env, url, ctx) {
     const body = await readBody(request);
     const id = String(body.id || '');
     const months = Math.max(0, Math.min(24, Math.round(Number(body.months) || 0)));
-    const row = await env.DB.prepare('SELECT premium_until FROM users WHERE id = ? AND owner_id IS NULL').bind(id).first();
+    const row = await env.DB.prepare('SELECT premium_until FROM users WHERE id = ? AND owner_id IS NULL AND COALESCE(deleted, 0) = 0').bind(id).first();
     if (!row) return json({ error: 'notfound' }, 404);
     const current = Number(row.premium_until) || 0;
     const until = months ? Math.max(Date.now(), current) + months * 30 * 86400000 : 0;
@@ -2236,7 +2306,7 @@ async function api(request, env, url, ctx) {
     const forUser = String(body.userId || '').trim();
     let target = null;
     if (forUser) {
-      target = await env.DB.prepare('SELECT id, email, phone FROM users WHERE id = ?').bind(forUser).first();
+      target = await env.DB.prepare('SELECT id, email, phone FROM users WHERE id = ? AND COALESCE(deleted, 0) = 0').bind(forUser).first();
       if (!target) return json({ error: 'user' }, 404);
     }
     /* Par lot : une promotion, un revendeur ou une école demandent plusieurs
@@ -2331,7 +2401,7 @@ async function api(request, env, url, ctx) {
       if (w.includes('@')) { email = w; whoDirect = w.toLowerCase(); }
       else { phone = w; whoDirect = digitsOf(w); }
     } else {
-      const target = await env.DB.prepare('SELECT id, email, phone FROM users WHERE id = ?').bind(String(body.id || '')).first();
+      const target = await env.DB.prepare('SELECT id, email, phone FROM users WHERE id = ? AND COALESCE(deleted, 0) = 0').bind(String(body.id || '')).first();
       if (!target) return json({ error: 'user' }, 404);
       email = String(target.email || '');
       phone = String(target.phone || '');
@@ -2398,7 +2468,7 @@ async function api(request, env, url, ctx) {
     if (pay.status === 'expired') return json({ error: 'expired' }, 409);
     /* Déjà réglée ou refusée : le dire clairement, sans rien rouvrir. */
     if (pay.status !== 'pending') return json({ error: 'done' }, 409);
-    const target = await env.DB.prepare('SELECT id, email, phone, premium_until FROM users WHERE id = ?').bind(pay.user_id).first();
+    const target = await env.DB.prepare('SELECT id, email, phone, premium_until FROM users WHERE id = ? AND COALESCE(deleted, 0) = 0').bind(pay.user_id).first();
     if (!target) return json({ error: 'user' }, 404);
     const note = String(body.note || '').slice(0, 120) || null;
     const label = target.email || target.phone || target.id;
@@ -2437,7 +2507,7 @@ async function api(request, env, url, ctx) {
       if (firstBy) await env.DB.prepare('DELETE FROM app_config WHERE key = ?').bind(apprKey).run().catch(() => {});
       await env.DB.prepare('UPDATE users SET premium_until = MAX(?, COALESCE(premium_until, 0)) + ?, premium_reminded = 0 WHERE id = ?')
         .bind(Date.now(), months * PREMIUM_MONTH_MS, target.id).run();
-      const fresh = await env.DB.prepare('SELECT premium_until FROM users WHERE id = ?').bind(target.id).first();
+      const fresh = await env.DB.prepare('SELECT premium_until FROM users WHERE id = ? AND COALESCE(deleted, 0) = 0').bind(target.id).first();
       const until = Number(fresh && fresh.premium_until) || 0;
       const who = await env.DB.prepare("SELECT COALESCE(json_extract(s.json,'$.shop'), '') AS shop FROM state s WHERE s.user_id = ?").bind(target.id).first();
       const mailed = await sendReceiptMail(env, target.email, { shop: String((who && who.shop) || ''), months, amount: Number(pay.amount) || 0, ref: pay.ref, until });
@@ -2465,7 +2535,7 @@ async function api(request, env, url, ctx) {
     const months = Math.max(1, Number(pay.months) || 1);
     await env.DB.prepare('UPDATE users SET premium_until = MAX(?, COALESCE(premium_until, 0) - ?) WHERE id = ?')
       .bind(Date.now(), months * PREMIUM_MONTH_MS, pay.user_id).run();
-    const fresh = await env.DB.prepare('SELECT premium_until, email, phone FROM users WHERE id = ?').bind(pay.user_id).first();
+    const fresh = await env.DB.prepare('SELECT premium_until, email, phone FROM users WHERE id = ? AND COALESCE(deleted, 0) = 0').bind(pay.user_id).first();
     const until = Number(fresh && fresh.premium_until) || 0;
     await adminLog(env, admin.email, 'refund', (fresh && (fresh.email || fresh.phone)) || pay.user_id, `${months} mois retirés · ${pay.ref}`);
     return json({ ok: true, premiumUntil: until });
@@ -2477,7 +2547,7 @@ async function api(request, env, url, ctx) {
     const body = await readBody(request);
     const pay = await env.DB.prepare("SELECT * FROM payments WHERE id = ? AND status = 'pending'").bind(String(body.id || '')).first();
     if (!pay) return json({ error: 'notfound' }, 404);
-    const u = await env.DB.prepare('SELECT email, phone FROM users WHERE id = ?').bind(pay.user_id).first();
+    const u = await env.DB.prepare('SELECT email, phone FROM users WHERE id = ? AND COALESCE(deleted, 0) = 0').bind(pay.user_id).first();
     const text = `Bonjour,\n\nVotre demande Premium ${pay.ref} (${pay.months} mois, ${pay.amount} FCFA) est toujours en attente.\n\nSi vous avez déjà transféré, envoyez-nous la preuve sur WhatsApp. Sinon, vous pouvez annuler et recommencer depuis l'application.`;
     const mailed = await sendTextMail(env, u && u.email, 'Assistant Commercial : paiement en attente', text);
     await env.DB.prepare('UPDATE payments SET notified = 1 WHERE id = ?').bind(pay.id).run();
@@ -2595,7 +2665,7 @@ async function api(request, env, url, ctx) {
           if (mails.length) {
             const taken = {};
             try {
-              const q = await env.DB.prepare(`SELECT id, email FROM users WHERE email IN (${mails.map(() => '?').join(',')})`).bind(...mails).all();
+              const q = await env.DB.prepare(`SELECT id, email FROM users WHERE email IN (${mails.map(() => '?').join(',')}) AND COALESCE(deleted, 0) = 0`).bind(...mails).all();
               for (const x of q.results || []) taken[String(x.email || '').trim().toLowerCase()] = String(x.id || '');
             } catch { /* lecture refusée : on reprend le fichier tel quel */ }
             chunk = chunk.filter((r) => {
@@ -2608,13 +2678,33 @@ async function api(request, env, url, ctx) {
               return true;
             });
           }
+          /* Un compte supprimé (corbeille) ne doit pas être ressuscité par un
+             fichier : la ligne est ignorée, la restauration passe par
+             « Rétablir » pour laisser une trace dans le journal. */
+          try {
+            const ids = chunk.map((r) => String(r && r.id || '').trim()).filter(Boolean);
+            if (ids.length) {
+              const del = await env.DB.prepare(`SELECT id, email FROM users WHERE id IN (${ids.map(() => '?').join(',')}) AND COALESCE(deleted, 0) = 1`).bind(...ids).all();
+              const deletedIds = new Set((del.results || []).map((x) => String(x.id || '')));
+              const deletedMails = new Set((del.results || []).map((x) => String(x.email || '').trim().toLowerCase()).filter(Boolean));
+              chunk = chunk.filter((r) => {
+                const rid = String(r && r.id || '').trim();
+                const rmail = String(r && r.email || '').trim().toLowerCase();
+                if (deletedIds.has(rid) || (rmail && deletedMails.has(rmail))) {
+                  errors.push(`users: compte ${rid || rmail} supprimé, ligne ignorée (utiliser « Rétablir »)`);
+                  return false;
+                }
+                return true;
+              });
+            }
+          } catch { /* en cas de doute, on laisse passer */ }
         }
         const stmts = [];
         for (const row of chunk) {
           if (!row || typeof row !== 'object' || Array.isArray(row)) continue;
           /* Les noms de colonnes viennent du fichier : un identifiant simple
              seulement, jamais de SQL recopié tel quel. */
-          const cols = Object.keys(row).filter((c) => /^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(c));
+          const cols = Object.keys(row).filter((c) => /^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(c) && !(table === 'users' && (c === 'deleted' || c === 'deleted_at')));
           if (!cols.length) continue;
           stmts.push(env.DB.prepare(`INSERT OR REPLACE INTO ${table} (${cols.join(', ')}) VALUES (${cols.map(() => '?').join(', ')})`)
             .bind(...cols.map((c) => cell(row[c]))));
@@ -2643,7 +2733,7 @@ async function api(request, env, url, ctx) {
     const admin = await adminSession(request, env);
     if (!admin) return json({ error: 'unauthorized' }, 401);
     try {
-      const r = await env.DB.prepare('SELECT email FROM users').all();
+      const r = await env.DB.prepare('SELECT email FROM users WHERE COALESCE(deleted, 0) = 0').all();
       const emails = (r.results || []).map((x) => String(x.email || '').trim().toLowerCase()).filter(Boolean);
       return json({ emails });
     } catch {
@@ -2656,13 +2746,23 @@ async function api(request, env, url, ctx) {
   if (path === '/api/admin/users' && request.method === 'GET') {
     const admin = await adminSession(request, env);
     if (!admin) return json({ error: 'unauthorized' }, 401);
+    const showDeleted = url.searchParams.get('deleted') === '1';
     try {
-      const r = await env.DB.prepare('SELECT u.id, u.email, u.phone, s.json FROM users u LEFT JOIN state s ON s.user_id = u.id').all();
-      const list = (r.results || []).map((x) => {
+      const r = await env.DB.prepare('SELECT u.id, u.email, u.phone, u.deleted, u.deleted_at, s.json FROM users u LEFT JOIN state s ON s.user_id = u.id').all();
+      const list = (r.results || [])
+        .filter((x) => showDeleted ? Number(x.deleted || 0) === 1 : Number(x.deleted || 0) === 0)
+        .map((x) => {
         let shop = '';
         try { const s = JSON.parse(String(x.json || '{}')); if (s && s.shop) shop = String(s.shop); } catch {}
         const who = String(x.email || x.phone || x.id || '');
-        return { id: String(x.id || ''), who, shop, label: shop && shop !== who ? `${shop} · ${who}` : who };
+        const deletedAt = x.deleted_at ? Number(x.deleted_at) : null;
+        /* Jours entiers restants avant l'effacement automatique : comptés ici,
+           pour que l'administration affiche « effacée dans 30 jours » sans
+           dépendre de l'heure du téléphone. Nul pour une boutique active. */
+        const purgeIn = deletedAt && Number(x.deleted || 0) === 1
+          ? Math.max(0, Math.ceil((deletedAt + DELETED_KEEP_DAYS * 86400000 - Date.now()) / 86400000))
+          : null;
+        return { id: String(x.id || ''), who, shop, label: shop && shop !== who ? `${shop} · ${who}` : who, deleted: Number(x.deleted || 0) === 1, deletedAt, purgeIn };
       });
       return json({ users: list });
     } catch {
@@ -2680,33 +2780,51 @@ async function api(request, env, url, ctx) {
     if (String(body.confirm || '').trim().toUpperCase() !== 'SUPPRIMER') return json({ error: 'confirm' }, 400);
     const id = String(body.id || '').trim();
     if (!id) return json({ error: 'id' }, 400);
-    /* Garde-fou : on ne supprime jamais le dernier compte, sinon plus
-       personne ne peut se connecter à l'application. */
+    /* Vérifie que le compte existe et n'est pas déjà supprimé. */
+    const target = await env.DB.prepare('SELECT id FROM users WHERE id = ? AND COALESCE(deleted, 0) = 0').bind(id).first().catch(() => null);
+    if (!target) return json({ error: 'notfound' }, 404);
+    /* Suppression douce : on marque le compte, on ferme ses sessions, mais on
+       garde ses données pour pouvoir le rétablir. Tout se fait dans un seul
+       lot transactionnel ; le nombre de sessions fermées vient du lot lui-même,
+       sans lecture préalable (pas de course). */
+    let sessionCount = 0;
     try {
-      const c = await env.DB.prepare('SELECT COUNT(*) AS n FROM users').first();
-      if (Number(c && c.n) <= 1) return json({ error: 'last' }, 400);
-    } catch { /* en cas de doute, on laisse la suppression se faire */ }
-    const deleted = {};
-    const del = async (table, col) => {
-      try {
-        const res = await env.DB.prepare(`DELETE FROM ${table} WHERE ${col} = ?`).bind(id).run();
-        deleted[table] = Number(res && res.meta && res.meta.changes) || 0;
-      } catch { deleted[table] = 0; }
-    };
-    await del('sessions', 'user_id');
-    await del('resets', 'user_id');
-    await del('reset_codes', 'user_id');
-    await del('phone_codes', 'user_id');
-    await del('mail_log', 'user_id');
-    await del('state', 'user_id');
-    await del('state_history', 'user_id');
-    await del('public_docs', 'user_id');
-    await del('payments', 'user_id');
-    await del('security_log', 'user_id');
-    await del('users', 'id');
-    await adminLog(env, admin.email, 'delete-shop', id, Object.entries(deleted).map(([t, n]) => `${t} ${n}`).join(' · '));
+      const now = Date.now();
+      /* Lot transactionnel complet : marquage + fermeture des sessions + entrée
+         d'audit. Si l'une des instructions échoue, le lot entier est annulé
+         (rollback automatique de D1). */
+      const batch = await env.DB.batch([
+        env.DB.prepare('UPDATE users SET deleted = 1, deleted_at = ? WHERE id = ? AND (SELECT COUNT(*) FROM users WHERE COALESCE(deleted, 0) = 0) > 1').bind(now, id),
+        env.DB.prepare('DELETE FROM sessions WHERE user_id = ? AND EXISTS (SELECT 1 FROM users WHERE id = ? AND COALESCE(deleted, 0) = 1)').bind(id, id),
+        env.DB.prepare('INSERT INTO admin_log (at, actor, action, target, detail) VALUES (?, ?, ?, ?, ?)').bind(now, String(admin.email || '—'), 'delete-shop', String(id).slice(0, 120), 'suppression douce · données conservées'),
+      ]);
+      if (!Array.isArray(batch) || batch.length !== 3) return json({ error: 'db' }, 500);
+      const upd = batch[0];
+      if (!upd || !upd.meta || !upd.meta.changes) return json({ error: 'last' }, 400);
+      sessionCount = Number(batch[1]?.meta?.changes) || 0;
+    } catch { return json({ error: 'db' }, 500); }
+    const deleted = { users: 1, sessions: sessionCount };
     dropHealthCache();
     return json({ ok: true, deleted });
+  }
+
+  /* Rétablir une boutique supprimée : on la remet active et on rouvre la
+     possibilité de se connecter. Les données n'avaient pas été effacées. */
+  if (path === '/api/admin/restore-shop' && request.method === 'POST') {
+    const admin = await adminSession(request, env);
+    if (!admin) return json({ error: 'unauthorized' }, 401);
+    const body = await readBody(request);
+    if (String(body.confirm || '').trim().toUpperCase() !== 'RESTAURER') return json({ error: 'confirm' }, 400);
+    const id = String(body.id || '').trim();
+    if (!id) return json({ error: 'id' }, 400);
+    const target = await env.DB.prepare('SELECT id FROM users WHERE id = ? AND COALESCE(deleted, 0) = 1').bind(id).first().catch(() => null);
+    if (!target) return json({ error: 'notfound' }, 404);
+    try {
+      await env.DB.prepare('UPDATE users SET deleted = 0, deleted_at = NULL WHERE id = ?').bind(id).run();
+    } catch { return json({ error: 'db' }, 500); }
+    await adminLog(env, admin.email, 'restore-shop', id, 'boutique rétablie');
+    dropHealthCache();
+    return json({ ok: true });
   }
 
   /* Purge : au-delà de treize mois, les paiements réglés et le journal
@@ -2743,6 +2861,33 @@ async function api(request, env, url, ctx) {
     return json({ ok: true, locks, bans, challenges, throttle, total });
   }
 
+  /* Purge définitive des boutiques supprimées : les comptes marqués supprimés
+     depuis `days` jours et tout ce qui leur appartient sont effacés pour de
+     bon. « 0 jour » purge tout de suite ; l'entretien quotidien fait de même
+     après trente jours, sans geste de l'administration. */
+  if (path === '/api/admin/purge-deleted' && request.method === 'POST') {
+    const admin = await adminSession(request, env);
+    if (!admin) return json({ error: 'unauthorized' }, 401);
+    const body = await readBody(request);
+    if (String(body.confirm || '').trim().toUpperCase() !== 'PURGER') return json({ error: 'confirm' }, 400);
+    /* Un délai absent ou vide vaut trente jours : une purge ne part jamais
+       par accident sur une demande incomplète. */
+    const raw = String(body.days ?? '').trim();
+    const asked = raw === '' ? DELETED_KEEP_DAYS : Number(raw);
+    const days = Math.max(0, Math.min(365, Number.isFinite(asked) ? Math.round(asked) : DELETED_KEEP_DAYS));
+    /* « 0 jour » veut dire tout de suite ; une minute de marge évite qu'une
+       boutique supprimée à la même milliseconde échappe à la purge. */
+    const cutoff = days ? Date.now() - days * 86400000 : Date.now() + 60000;
+    const result = await purgeDeletedShops(env, cutoff);
+    if (!result) return json({ error: 'db' }, 500);
+    await adminLog(env, admin.email, 'purge-deleted', null, `${result.purged} boutique(s) purgée(s) (>${days} j)`);
+    /* Un lot refusé laisse une ligne au journal, et l'administration le voit
+       dans la réponse : une purge à moitié faite ne passe pas pour finie. */
+    if (result.failed) await adminLog(env, admin.email, 'purge-failed', null, `${result.failed} boutique(s) non purgée(s) (>${days} j)`);
+    dropHealthCache();
+    return json({ ok: true, purged: result.purged, failed: result.failed, days });
+  }
+
   /* État de santé de la base : ce que le tableau de bord ne montre pas —
      sessions ouvertes, identifiants bloqués, dernière purge, place prise.
      Lecture seule. Les identifiants bloqués s'affichent en clair pour que
@@ -2767,7 +2912,7 @@ async function api(request, env, url, ctx) {
       const st = env.DB.prepare(sql);
       stmts.push(args.length ? st.bind(...args) : st);
     };
-    for (const table of tables) add('count:' + table, `SELECT COUNT(*) AS n FROM ${table}`);
+    for (const table of tables) add('count:' + table, table === 'users' ? `SELECT COUNT(*) AS n FROM users WHERE COALESCE(deleted, 0) = 0` : `SELECT COUNT(*) AS n FROM ${table}`);
     add('stateBytes', 'SELECT COALESCE(SUM(length(json)), 0) AS n FROM state');
     add('historyBytes', 'SELECT COALESCE(SUM(length(json)), 0) AS n FROM state_history');
     add('sessions', 'SELECT COUNT(*) AS n, COALESCE(MIN(created), 0) AS oldest FROM sessions WHERE expires > ?', now);
@@ -2940,11 +3085,11 @@ async function api(request, env, url, ctx) {
      n'est renvoyé : le parrain voit seulement combien sont venus. */
   if (path === '/api/referral' && request.method === 'GET') {
     const owner = dataOwner(user);
-    const row = await env.DB.prepare('SELECT ref_code FROM users WHERE id = ?').bind(owner).first();
+    const row = await env.DB.prepare('SELECT ref_code FROM users WHERE id = ? AND COALESCE(deleted, 0) = 0').bind(owner).first();
     let code = row ? String(row.ref_code || '') : '';
     for (let i = 0; i < 6 && !code; i += 1) {
       const tryCode = newRefCode();
-      const taken = await env.DB.prepare('SELECT id FROM users WHERE ref_code = ?').bind(tryCode).first();
+      const taken = await env.DB.prepare('SELECT id FROM users WHERE ref_code = ? AND COALESCE(deleted, 0) = 0').bind(tryCode).first();
       if (taken) continue;
       await env.DB.prepare('UPDATE users SET ref_code = ? WHERE id = ?').bind(tryCode, owner).run();
       code = tryCode;
@@ -2978,7 +3123,7 @@ async function api(request, env, url, ctx) {
        de s'écraser. */
     await env.DB.prepare('UPDATE users SET premium_until = MAX(?, COALESCE(premium_until, 0)) + ?, premium_reminded = 0 WHERE id = ?')
       .bind(Date.now(), months * PREMIUM_MONTH_MS, user.id).run();
-    const fresh = await env.DB.prepare('SELECT premium_until FROM users WHERE id = ?').bind(user.id).first();
+    const fresh = await env.DB.prepare('SELECT premium_until FROM users WHERE id = ? AND COALESCE(deleted, 0) = 0').bind(user.id).first();
     const until = Number(fresh && fresh.premium_until) || 0;
     await adminLog(env, 'code', 'redeem', user.email || user.phone || user.id, `${months} mois · ${code}`);
     return json({ ok: true, months, premiumUntil: until, user: publicUser({ ...user, premiumUntil: until }) });
@@ -3102,7 +3247,7 @@ async function api(request, env, url, ctx) {
     const password = String(body.password || '');
     if (!validPass(password)) return json({ error: 'password' }, 400);
     await tooMany(env, 'password:' + user.id, 10, 60 * 60000);
-    const row = await env.DB.prepare('SELECT pass, salt FROM users WHERE id = ?').bind(user.id).first();
+    const row = await env.DB.prepare('SELECT pass, salt FROM users WHERE id = ? AND COALESCE(deleted, 0) = 0').bind(user.id).first();
     if (!row) return json({ error: 'auth' }, 401);
     if (!same(await pbkdf2(current, row.salt), row.pass)) return json({ error: 'current' }, 401);
     const salt = hex(crypto.getRandomValues(new Uint8Array(16)));
@@ -3125,7 +3270,7 @@ async function api(request, env, url, ctx) {
     if (await blocked(env, 'totp:' + user.id, 10)) return json({ error: 'slow' }, 429);
     const body = await readBody(request);
     await tooMany(env, 'totp:' + user.id, 10, 60 * 60000);
-    const row = await env.DB.prepare('SELECT pass, salt FROM users WHERE id = ?').bind(user.id).first();
+    const row = await env.DB.prepare('SELECT pass, salt FROM users WHERE id = ? AND COALESCE(deleted, 0) = 0').bind(user.id).first();
     if (!row || !same(await pbkdf2(String(body.current || ''), row.salt), row.pass)) {
       return json({ error: 'current' }, 401);
     }
@@ -3139,7 +3284,7 @@ async function api(request, env, url, ctx) {
     if (user.totp) return json({ error: 'on' }, 409);
     if (await blocked(env, 'totp:' + user.id, 10)) return json({ error: 'slow' }, 429);
     const body = await readBody(request);
-    const row = await env.DB.prepare('SELECT totp_secret, totp_last FROM users WHERE id = ?').bind(user.id).first();
+    const row = await env.DB.prepare('SELECT totp_secret, totp_last FROM users WHERE id = ? AND COALESCE(deleted, 0) = 0').bind(user.id).first();
     if (!row || !row.totp_secret) return json({ error: 'start' }, 400);
     const counter = await totpMatch(row.totp_secret, body.code, Date.now());
     if (counter === null || counter <= Number(row.totp_last || 0)) {
@@ -3158,7 +3303,7 @@ async function api(request, env, url, ctx) {
     if (await blocked(env, 'totp:' + user.id, 10)) return json({ error: 'slow' }, 429);
     const body = await readBody(request);
     await tooMany(env, 'totp:' + user.id, 10, 60 * 60000);
-    const row = await env.DB.prepare('SELECT pass, salt, totp_secret, totp_on, totp_last FROM users WHERE id = ?').bind(user.id).first();
+    const row = await env.DB.prepare('SELECT pass, salt, totp_secret, totp_on, totp_last FROM users WHERE id = ? AND COALESCE(deleted, 0) = 0').bind(user.id).first();
     if (!row || !same(await pbkdf2(String(body.current || ''), row.salt), row.pass)) {
       return json({ error: 'current' }, 401);
     }
@@ -3188,12 +3333,12 @@ async function api(request, env, url, ctx) {
        redemande le mot de passe. Sans cela, une session volée (téléphone
        emprunté, poste laissé ouvert) devenait un compte définitivement volé,
        par un simple « mot de passe oublié » sur la nouvelle adresse. */
-    const row = await env.DB.prepare('SELECT pass, salt FROM users WHERE id = ?').bind(user.id).first();
+    const row = await env.DB.prepare('SELECT pass, salt FROM users WHERE id = ? AND COALESCE(deleted, 0) = 0').bind(user.id).first();
     if (!row || !same(await pbkdf2(String(body.current || ''), row.salt), row.pass)) {
       await tooMany(env, 'email:' + user.id, 10, 60 * 60000);
       return json({ error: 'current' }, 401);
     }
-    const taken = await env.DB.prepare('SELECT id FROM users WHERE email = ?').bind(email).first();
+    const taken = await env.DB.prepare('SELECT id FROM users WHERE email = ? AND COALESCE(deleted, 0) = 0').bind(email).first();
     if (taken && taken.id !== user.id) return json({ error: 'exists' }, 409);
     await tooMany(env, 'email:' + user.id, 10, 60 * 60000);
     await env.DB.prepare('UPDATE users SET email = ? WHERE id = ?').bind(email, user.id).run();
@@ -3218,7 +3363,7 @@ async function api(request, env, url, ctx) {
     if (!user) return json({ error: 'auth' }, 401);
     const ids = [user.id];
     if (!user.ownerId) {
-      const team = await env.DB.prepare('SELECT id FROM users WHERE owner_id = ?').bind(user.id).all();
+      const team = await env.DB.prepare('SELECT id FROM users WHERE owner_id = ? AND COALESCE(deleted, 0) = 0').bind(user.id).all();
       for (const r of team.results || []) ids.push(String(r.id));
     }
     const marks = ids.map(() => '?').join(',');
@@ -3254,7 +3399,7 @@ async function api(request, env, url, ctx) {
     if (!user) return json({ error: 'auth' }, 401);
     if (await blocked(env, 'kiosk:' + user.id, 8)) return json({ error: 'slow' }, 429);
     const body = await readBody(request);
-    const row = await env.DB.prepare('SELECT pass, salt FROM users WHERE id = ?').bind(user.id).first();
+    const row = await env.DB.prepare('SELECT pass, salt FROM users WHERE id = ? AND COALESCE(deleted, 0) = 0').bind(user.id).first();
     const ok = !!row && same(await pbkdf2(String(body.password || ''), row.salt), row.pass);
     if (!ok) {
       await tooMany(env, 'kiosk:' + user.id, 8, 15 * 60000);
@@ -3273,8 +3418,8 @@ async function api(request, env, url, ctx) {
     if (user.ownerId) return json({ error: 'owner' }, 403);
     const owner = user.id;
     const st = await env.DB.prepare('SELECT json, rev, updated FROM state WHERE user_id = ?').bind(owner).first();
-    const acc = await env.DB.prepare('SELECT id, email, phone, name, created, premium_until FROM users WHERE id = ?').bind(owner).first();
-    const team = await env.DB.prepare('SELECT id, email, phone, name, role, perms, created FROM users WHERE owner_id = ? ORDER BY created').bind(owner).all();
+    const acc = await env.DB.prepare('SELECT id, email, phone, name, created, premium_until FROM users WHERE id = ? AND COALESCE(deleted, 0) = 0').bind(owner).first();
+    const team = await env.DB.prepare('SELECT id, email, phone, name, role, perms, created FROM users WHERE owner_id = ? AND COALESCE(deleted, 0) = 0 ORDER BY created').bind(owner).all();
     const logs = await env.DB.prepare('SELECT at, action, detail FROM security_log WHERE user_id = ? ORDER BY id DESC LIMIT 200').bind(owner).all();
     let state = null;
     try { state = st ? JSON.parse(st.json) : null; } catch { state = null; }
@@ -3364,7 +3509,7 @@ async function api(request, env, url, ctx) {
     const cur = String(s.currency || 'FCFA');
     const text = `Assistant Commercial : vente de ${price} ${cur} a ${at}, hors des horaires (${from}h-${to}h). Boutique ${shop}`.replace(/\s+/g, ' ').slice(0, 300);
     await tooMany(env, 'hours:' + ownerId, 6, 60 * 60000);
-    const owner = await env.DB.prepare('SELECT email, phone FROM users WHERE id = ?').bind(ownerId).first();
+    const owner = await env.DB.prepare('SELECT email, phone FROM users WHERE id = ? AND COALESCE(deleted, 0) = 0').bind(ownerId).first();
     const sms = owner && owner.phone ? await sendSms(env, owner.phone, text) : false;
     const mail = owner && owner.email ? await sendTextMail(env, owner.email, 'Assistant Commercial : vente hors horaires', text) : false;
     await adminLog(env, shop || 'boutique', 'hors-horaires', String(ownerId), `${price} · ${sms ? 'sms' : '—'} / ${mail ? 'mail' : '—'}`);
@@ -3435,10 +3580,10 @@ async function api(request, env, url, ctx) {
     const user = await currentUser(request, env);
     if (!user) return json({ error: 'auth' }, 401);
     if (user.ownerId) {
-      const owner = await env.DB.prepare('SELECT id, email, phone, name FROM users WHERE id = ?').bind(user.ownerId).first();
+      const owner = await env.DB.prepare('SELECT id, email, phone, name FROM users WHERE id = ? AND COALESCE(deleted, 0) = 0').bind(user.ownerId).first();
       return json({ role: 'staff', owner: owner ? { id: owner.id, email: owner.email, phone: owner.phone, name: owner.name || null } : null });
     }
-    const staff = await env.DB.prepare('SELECT id, email, phone, name, perms FROM users WHERE owner_id = ? ORDER BY created').bind(user.id).all();
+    const staff = await env.DB.prepare('SELECT id, email, phone, name, perms FROM users WHERE owner_id = ? AND COALESCE(deleted, 0) = 0 ORDER BY created').bind(user.id).all();
     const invites = await env.DB.prepare(
       'SELECT code, expires FROM invites WHERE owner_id = ? AND used_by IS NULL AND expires > ? ORDER BY created DESC LIMIT 5',
     ).bind(user.id, Date.now()).all();
@@ -3453,7 +3598,7 @@ async function api(request, env, url, ctx) {
     const user = await currentUser(request, env);
     if (!user) return json({ error: 'auth' }, 401);
     if (user.ownerId) return json({ error: 'owner' }, 403);
-    const count = await env.DB.prepare('SELECT COUNT(*) AS n FROM users WHERE owner_id = ?').bind(user.id).first();
+    const count = await env.DB.prepare('SELECT COUNT(*) AS n FROM users WHERE owner_id = ? AND COALESCE(deleted, 0) = 0').bind(user.id).first();
     if (!canAddStaff(count && count.n, isPremiumUntil(user.premiumUntil))) {
       return json({ error: 'premium', what: 'staff' }, 403);
     }
@@ -3486,8 +3631,8 @@ async function api(request, env, url, ctx) {
     if (invite.owner_id === user.id) return json({ error: 'self' }, 400);
     /* Le plafond est vérifié aussi à l'entrée : un code créé avant le premier
        vendeur ne doit pas permettre d'en ajouter un deuxième en gratuit. */
-    const owner = await env.DB.prepare('SELECT premium_until FROM users WHERE id = ?').bind(invite.owner_id).first();
-    const team = await env.DB.prepare('SELECT COUNT(*) AS n FROM users WHERE owner_id = ?').bind(invite.owner_id).first();
+    const owner = await env.DB.prepare('SELECT premium_until FROM users WHERE id = ? AND COALESCE(deleted, 0) = 0').bind(invite.owner_id).first();
+    const team = await env.DB.prepare('SELECT COUNT(*) AS n FROM users WHERE owner_id = ? AND COALESCE(deleted, 0) = 0').bind(invite.owner_id).first();
     if (!canAddStaff(team && team.n, isPremiumUntil(owner && owner.premium_until))) {
       return json({ error: 'premium', what: 'staff' }, 403);
     }
@@ -3596,11 +3741,11 @@ async function api(request, env, url, ctx) {
        parrain. Un échec ici ne doit jamais empêcher la vente d'être gardée. */
     if (!user.ownerId) {
       try {
-        const mine = await env.DB.prepare('SELECT ref_by, referral_rewarded, premium_until FROM users WHERE id = ?').bind(user.id).first();
+        const mine = await env.DB.prepare('SELECT ref_by, referral_rewarded, premium_until FROM users WHERE id = ? AND COALESCE(deleted, 0) = 0').bind(user.id).first();
         if (mine && mine.ref_by && !Number(mine.referral_rewarded)) {
           const sent = JSON.parse(rawPayload || '{}');
           if (Array.isArray(sent.sales) && sent.sales.length) {
-            const parrain = await env.DB.prepare('SELECT premium_until FROM users WHERE id = ?').bind(mine.ref_by).first();
+            const parrain = await env.DB.prepare('SELECT premium_until FROM users WHERE id = ? AND COALESCE(deleted, 0) = 0').bind(mine.ref_by).first();
             const untilMine = extendPremium(mine.premium_until, 1);
             const untilParrain = parrain ? extendPremium(parrain.premium_until, 1) : 0;
             const jobs = [env.DB.prepare('UPDATE users SET premium_until = ?, referral_rewarded = 1 WHERE id = ?').bind(untilMine, user.id)];

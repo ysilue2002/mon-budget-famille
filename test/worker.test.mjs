@@ -1,6 +1,6 @@
 // Tests du serveur : ce qu'un vendeur reçoit, et ce que sa sauvegarde ne doit
 // pas effacer. Le fichier worker.js est un module ESM sans dépendance : on
-// l'importe tel quel (avec deux exports ajoutés pour le test) sans toucher au
+// l'importe tel quel (avec quelques exports ajoutés pour le test) sans toucher au
 // code déployé.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -10,10 +10,115 @@ import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const source = fs.readFileSync(path.join(root, 'worker.js'), 'utf8')
-  + '\nexport { maskState, restoreMasked, publicUser, parsePerms, publicDocHtml, cleanSrc, SIGNUP_LIMIT, SIGNUP_WINDOW_MS, signupGuard, API_LIMIT, API_WINDOW_MS, apiLimitReached, appCsp, cspReportOnly, cspReportOf, newRefCode, refSrc, isAdmin, extendPremium, canAddStaff, isPremiumUntil, validSupportWa, adminToken, adminFromToken, newPremiumCode, codeExpired, newResetCode, normalizeResetCode, OFFICIAL_URL_RE, adminCodes, codeForAdmin, adminSigningKey, stripeEvent, unlockPatterns, loginFailRate, sessionHardEnd, lockFor, SESSION_MAX_DAYS, SESSION_DAYS, sessionDays, SESSION_DAYS_PROTECTED, CAPTCHA_AFTER, IP_RE, newAdminCode, totpAt, totpOk, totpMatch, adminTotps, csvOf, newBackupCode, normalizeBackupCode, issueBackupCodes, useBackupCode, backupCodesLeft, expireStalePayments, PENDING_DAYS, needsExpiryWarning, needsApprovalAlert, PAY_WARN_DAYS, APPROVAL_ALERT_HOURS, smsReady, sendResetSms, sendSms, newPhoneCode, normalizePhoneCode, sendVerifySms, permViolation, forgotReply, b32encode, newTotpSecret, totpUri };\n';
+  + '\nexport { maskState, restoreMasked, publicUser, parsePerms, publicDocHtml, cleanSrc, SIGNUP_LIMIT, SIGNUP_WINDOW_MS, signupGuard, API_LIMIT, API_WINDOW_MS, apiLimitReached, appCsp, cspReportOnly, cspReportOf, newRefCode, refSrc, isAdmin, extendPremium, canAddStaff, isPremiumUntil, validSupportWa, adminToken, adminFromToken, newPremiumCode, codeExpired, newResetCode, normalizeResetCode, OFFICIAL_URL_RE, adminCodes, codeForAdmin, adminSigningKey, stripeEvent, unlockPatterns, loginFailRate, sessionHardEnd, lockFor, SESSION_MAX_DAYS, SESSION_DAYS, sessionDays, SESSION_DAYS_PROTECTED, CAPTCHA_AFTER, IP_RE, newAdminCode, totpAt, totpOk, totpMatch, adminTotps, csvOf, newBackupCode, normalizeBackupCode, issueBackupCodes, useBackupCode, backupCodesLeft, expireStalePayments, PENDING_DAYS, needsExpiryWarning, needsApprovalAlert, PAY_WARN_DAYS, APPROVAL_ALERT_HOURS, smsReady, sendResetSms, sendSms, newPhoneCode, normalizePhoneCode, sendVerifySms, permViolation, forgotReply, b32encode, newTotpSecret, totpUri, purgeDeletedShops, purgeExpired, DELETED_KEEP_DAYS };\n';
 const mod = await import('data:text/javascript;base64,' + Buffer.from(source, 'utf8').toString('base64'));
-const { maskState, restoreMasked, publicUser, parsePerms, publicDocHtml, cleanSrc, SIGNUP_LIMIT, SIGNUP_WINDOW_MS, signupGuard, API_LIMIT, API_WINDOW_MS, apiLimitReached, appCsp, cspReportOnly, cspReportOf, newRefCode, refSrc, isAdmin, extendPremium, canAddStaff, isPremiumUntil, validSupportWa, adminToken, adminFromToken, newPremiumCode, codeExpired, newResetCode, normalizeResetCode, OFFICIAL_URL_RE, adminCodes, codeForAdmin, adminSigningKey, stripeEvent, unlockPatterns, loginFailRate, sessionHardEnd, lockFor, SESSION_MAX_DAYS, SESSION_DAYS, sessionDays, SESSION_DAYS_PROTECTED, CAPTCHA_AFTER, IP_RE, newAdminCode, totpAt, totpOk, totpMatch, adminTotps, csvOf, newBackupCode, normalizeBackupCode, issueBackupCodes, useBackupCode, backupCodesLeft, expireStalePayments, PENDING_DAYS, needsExpiryWarning, needsApprovalAlert, PAY_WARN_DAYS, APPROVAL_ALERT_HOURS, smsReady, sendResetSms, sendSms, newPhoneCode, normalizePhoneCode, sendVerifySms, permViolation, forgotReply, b32encode, newTotpSecret, totpUri } = mod;
+const { maskState, restoreMasked, publicUser, parsePerms, publicDocHtml, cleanSrc, SIGNUP_LIMIT, SIGNUP_WINDOW_MS, signupGuard, API_LIMIT, API_WINDOW_MS, apiLimitReached, appCsp, cspReportOnly, cspReportOf, newRefCode, refSrc, isAdmin, extendPremium, canAddStaff, isPremiumUntil, validSupportWa, adminToken, adminFromToken, newPremiumCode, codeExpired, newResetCode, normalizeResetCode, OFFICIAL_URL_RE, adminCodes, codeForAdmin, adminSigningKey, stripeEvent, unlockPatterns, loginFailRate, sessionHardEnd, lockFor, SESSION_MAX_DAYS, SESSION_DAYS, sessionDays, SESSION_DAYS_PROTECTED, CAPTCHA_AFTER, IP_RE, newAdminCode, totpAt, totpOk, totpMatch, adminTotps, csvOf, newBackupCode, normalizeBackupCode, issueBackupCodes, useBackupCode, backupCodesLeft, expireStalePayments, PENDING_DAYS, needsExpiryWarning, needsApprovalAlert, PAY_WARN_DAYS, APPROVAL_ALERT_HOURS, smsReady, sendResetSms, sendSms, newPhoneCode, normalizePhoneCode, sendVerifySms, permViolation, forgotReply, b32encode, newTotpSecret, totpUri, purgeDeletedShops, purgeExpired, DELETED_KEEP_DAYS } = mod;
 const { variant } = await import(new URL('../scripts/presentation.mjs', import.meta.url).href);
+
+/* Purge automatique (« entretien ») : ce que le serveur efface seul, et ce
+   qu'il ne doit jamais toucher. Une fausse base D1 note chaque requête au lieu
+   de l'exécuter : le test ne dépend ni du réseau ni d'un vrai SQLite. */
+function fakeDb({ ids = [], fail = false, failFor = [] } = {}) {
+  const log = [];
+  const stmt = (sql) => {
+    const s = {
+      sql,
+      args: [],
+      bind(...args) { s.args = args; return s; },
+      async first() {
+        log.push({ sql, args: s.args, call: 'first' });
+        if (fail) throw new Error('db');
+        return null;
+      },
+      async all() {
+        log.push({ sql, args: s.args, call: 'all' });
+        if (fail) throw new Error('db');
+        return { results: /^SELECT id FROM users/.test(sql) ? ids.map((id) => ({ id })) : [] };
+      },
+      async run() { log.push({ sql, args: s.args, call: 'run' }); return { success: true }; },
+    };
+    return s;
+  };
+  const env = {
+    DB: {
+      prepare: stmt,
+      /* Un lot est une seule transaction : il est noté comme une entrée, ses
+         requêtes dedans. Un lot que la base refuse est noté puis échoue. */
+      async batch(list) {
+        const refused = failFor.length && list.some((s) => (s.args || []).some((a) => failFor.includes(a)));
+        log.push({ call: refused ? 'batch-failed' : 'batch', sqls: list.map((s) => ({ sql: s.sql, args: s.args })) });
+        if (refused) throw new Error('db');
+        return [];
+      },
+    },
+  };
+  return { env, log };
+}
+const effaces = (log) => log
+  .flatMap((x) => (x.call === 'batch' || x.call === 'batch-failed' ? x.sqls : [x]))
+  .filter((x) => /^(?:DELETE|UPDATE)\s/i.test(x.sql));
+
+test('purge automatique · seuil de trente jours et journal', async () => {
+  assert.equal(DELETED_KEEP_DAYS, 30);
+  const { env, log } = fakeDb({ ids: ['old-shop', 'bad-shop'], failFor: ['bad-shop'] });
+  const before = Date.now();
+  await purgeExpired(env);
+  const pick = log.find((x) => /^SELECT id FROM users/.test(x.sql));
+  assert.ok(pick, 'la purge automatique a interrogé les boutiques supprimées');
+  const wait = before - Number(pick.args[0]);
+  assert.ok(Math.abs(wait - DELETED_KEEP_DAYS * 86400000) < 5000,
+    `seuil à ${Math.round(wait / 86400000)} jour(s)`);
+  /* La boutique ancienne part avec son état ; le journal reste. */
+  assert.ok(effaces(log).some((x) => /^DELETE FROM state WHERE user_id = \?$/.test(x.sql) && x.args[0] === 'old-shop'));
+  assert.ok(effaces(log).some((x) => /^DELETE FROM users WHERE id = \? AND COALESCE\(deleted, 0\) = 1$/.test(x.sql)));
+  assert.ok(effaces(log).every((x) => !/^DELETE FROM docs WHERE/.test(x.sql)),
+    'la table docs n’existe pas : elle ne doit jamais être citée');
+  assert.ok(log.some((x) => /^INSERT INTO admin_log/.test(x.sql) && x.args[1] === 'entretien' && x.args[2] === 'purge-deleted'),
+    'l’entretien laisse une ligne au journal');
+  /* Un lot refusé ne disparaît pas en silence : le journal le dit. */
+  assert.ok(log.some((x) => /^INSERT INTO admin_log/.test(x.sql) && x.args[2] === 'purge-failed'),
+    'la boutique refusée laisse une ligne « purge-failed »');
+  /* La date d’entretien n’est écrite qu’après le travail : un lot en panne
+     doit être retenté, pas repoussé de vingt-quatre heures. */
+  const batchAt = log.findIndex((x) => x.call === 'batch');
+  const stampAt = log.findIndex((x) => /^INSERT INTO app_config/.test(x.sql));
+  assert.ok(batchAt >= 0 && stampAt > batchAt, `lot ${batchAt} · date ${stampAt}`);
+  /* Un second appel dans l'heure ne relit pas la base pour rien. */
+  const seen = log.length;
+  await purgeExpired(env);
+  assert.equal(log.length, seen);
+});
+
+test('purge · le compte part en dernier, jamais le journal', async () => {
+  const { env, log } = fakeDb({ ids: ['gone-1'] });
+  const at = Date.now() - 31 * 86400000;
+  assert.deepEqual(await purgeDeletedShops(env, at), { purged: 1, failed: 0 });
+  assert.equal(log.find((x) => /^SELECT id FROM users/.test(x.sql)).args[0], at);
+  const batch = log.filter((x) => x.call === 'batch');
+  assert.equal(batch.length, 1, 'une seule transaction par boutique');
+  const stmts = batch[0].sqls;
+  const account = stmts.findIndex((x) => /^DELETE FROM users WHERE/.test(x.sql));
+  assert.equal(account, stmts.length - 1, 'le compte part en dernier');
+  assert.match(stmts[account].sql, /COALESCE\(deleted, 0\) = 1/);
+  assert.ok(stmts.every((x) => !/^DELETE FROM admin_log/.test(x.sql)));
+  assert.ok(stmts.every((x) => !/^DELETE FROM docs WHERE/.test(x.sql)));
+});
+
+test('purge · rien à effacer, rien n’est touché', async () => {
+  const { env, log } = fakeDb();
+  assert.deepEqual(await purgeDeletedShops(env, Date.now()), { purged: 0, failed: 0 });
+  assert.deepEqual(effaces(log), []);
+});
+
+test('purge · base en panne, aucune fausse réussite', async () => {
+  const { env } = fakeDb({ fail: true });
+  assert.equal(await purgeDeletedShops(env, Date.now()), null);
+});
+
+test('purge · un lot refusé est compté, jamais caché', async () => {
+  const { env } = fakeDb({ ids: ['gone-1'], failFor: ['gone-1'] });
+  assert.deepEqual(await purgeDeletedShops(env, Date.now()), { purged: 0, failed: 1 });
+});
 
 const OWNER = 'owner-1';
 const SELLER = 'seller-1';
@@ -347,6 +452,21 @@ test('chaque personne du support peut avoir son propre code', () => {
   assert.equal(adminCodes(env).size, 1);
   assert.equal(adminSigningKey({ ADMIN_CODES: 'c@test.ci:solo' }), 'solo', 'sans ADMIN_CODE, le premier code signe');
   assert.equal(adminSigningKey({}), '', 'aucun code : rien n’est signé');
+  assert.equal(adminSigningKey({ ADMIN_CODE: 'commun', ADMIN_CODES: 'b@test.ci:secret-b' }), 'commun', 'le code commun prime pour signer');
+});
+
+test('isAdmin : e-mail ou numéro dans la liste, insensible à la casse pour l\'e-mail', () => {
+  const list = ['a@test.ci', '0700000000'];
+  assert.equal(isAdmin({ email: 'A@TEST.CI', phone: '' }, list), true, 'e-mail en majuscules accepté');
+  assert.equal(isAdmin({ email: 'autre@test.ci', phone: '07 00 00 00 00' }, list), true, 'numéro reconnu');
+  assert.equal(isAdmin({ email: 'autre@test.ci', phone: '' }, list), false, 'ni l\'un ni l\'autre');
+  assert.equal(isAdmin(null, list), false);
+  assert.equal(isAdmin({ email: 'a@test.ci' }, []), false);
+});
+
+test('déblocage : e-mail et numéro ensemble, préfixe %: pour ne pas confondre', () => {
+  assert.deepEqual(unlockPatterns('a@x.com', '+225 07 00 00 00 00'), ['%:a@x.com', '%:2250700000000']);
+  assert.deepEqual(unlockPatterns('a@x.com', ''), ['%:a@x.com']);
 });
 
 /* Le code tourné depuis Santé : vingt caractères, sans 0/o/1/l, différent à

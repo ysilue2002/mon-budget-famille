@@ -329,13 +329,34 @@
       </div>
       <div class="card">
         <h3>Supprimer une boutique</h3>
-        <p class="hint" style="margin-top:0">Efface un compte et tout ce qui lui appartient (état, documents, paiements, sessions, codes, journal). Les autres comptes et les réglages du serveur ne sont pas touchés. Téléchargez d'abord une sauvegarde.</p>
+        <p class="hint" style="margin-top:0">Marque la boutique comme supprimée : ses données restent et elle peut être rétablie. Ses sessions sont fermées. Les autres comptes et les réglages du serveur ne sont pas touchés. Téléchargez d'abord une sauvegarde.</p>
         <label for="deleteShop">Boutique</label>
         <select id="deleteShop"><option value="">Choisissez une boutique</option></select>
         <label for="deleteShopConfirm">Pour confirmer, écrivez SUPPRIMER</label>
         <input id="deleteShopConfirm" type="text" autocomplete="off" spellcheck="false" placeholder="SUPPRIMER">
         <button class="btn out" id="deleteShopGo" type="button">Supprimer cette boutique</button>
         <p class="hint" id="deleteShopMsg"></p>
+      </div>
+      <div class="card">
+        <h3>Rétablir une boutique supprimée</h3>
+        <p class="hint" style="margin-top:0">Boutiques marquées comme supprimées. Leurs données sont intactes ; le rétablissement rouvre la connexion. Passé trente jours, l'entretien quotidien les efface pour de bon.</p>
+        <label for="restoreShop">Boutique supprimée</label>
+        <select id="restoreShop"><option value="">Choisissez une boutique</option></select>
+        <label for="restoreShopConfirm">Pour confirmer, écrivez RESTAURER</label>
+        <input id="restoreShopConfirm" type="text" autocomplete="off" spellcheck="false" placeholder="RESTAURER">
+        <button class="btn out" id="restoreShopGo" type="button">Rétablir cette boutique</button>
+        <p class="hint" id="restoreShopMsg"></p>
+        <p class="hint" id="restoreShopState"></p>
+      </div>
+      <div class="card">
+        <h3>Purger les boutiques supprimées</h3>
+        <p class="hint" style="margin-top:0">Efface pour de bon les boutiques supprimées depuis ce nombre de jours : état, versions, copies de factures, paiements, sessions, codes. Sans retour possible. « 0 » purge tout de suite ; l'entretien quotidien le fait à trente jours.</p>
+        <label for="purgeDays">Jours avant de purger</label>
+        <input id="purgeDays" type="number" min="0" max="365" step="1" value="30" inputmode="numeric">
+        <label for="purgeConfirm">Pour confirmer, écrivez PURGER</label>
+        <input id="purgeConfirm" type="text" autocomplete="off" spellcheck="false" placeholder="PURGER">
+        <button class="btn out" id="purgeGo" type="button">Purger maintenant</button>
+        <p class="hint" id="purgeMsg"></p>
       </div>
       <div class="card">
         <h3>Taille des tables</h3>
@@ -507,7 +528,7 @@
     const b = e.target.closest('button[data-tab]');
     if (!b) return;
     showTab(b.dataset.tab);
-    if (b.dataset.tab === 'health') { loadHealth(); loadDeleteShops(); }
+    if (b.dataset.tab === 'health') { loadHealth(); loadDeleteShops(); loadDeletedShops(); }
   });
 
   function message(html, action) {
@@ -1337,7 +1358,7 @@
     msg.className = 'hint';
     if (!id) { msg.className = 'hint err'; msg.textContent = 'Choisissez d’abord une boutique.'; return; }
     if (confirm.toUpperCase() !== 'SUPPRIMER') { msg.className = 'hint err'; msg.textContent = 'Écrivez SUPPRIMER pour confirmer.'; return; }
-    if (!window.confirm('Supprimer définitivement cette boutique et toutes ses données ?\n\nCette action ne se défait pas.')) { msg.className = 'hint'; msg.textContent = 'Suppression annulée.'; return; }
+    if (!window.confirm('Supprimer cette boutique ?\n\nSes données restent et elle peut être rétablie. Ses sessions sont fermées.')) { msg.className = 'hint'; msg.textContent = 'Suppression annulée.'; return; }
     btn.disabled = true;
     msg.textContent = 'Suppression…';
     try {
@@ -1348,16 +1369,130 @@
       if (r.status === 401) { showLogin('Votre session a expiré. Entrez le code à nouveau.'); return; }
       const d = await r.json().catch(() => ({}));
       if (r.status === 400) { msg.className = 'hint err'; msg.textContent = d && d.error === 'last' ? 'Impossible : c’est le dernier compte, il doit en rester au moins un.' : 'Le serveur demande la confirmation SUPPRIMER.'; return; }
+      if (r.status === 404) { msg.className = 'hint err'; msg.textContent = 'Boutique introuvable ou déjà supprimée.'; return; }
       if (!r.ok) throw new Error();
       msg.className = 'hint ok';
-      msg.textContent = `Boutique supprimée. ${Object.entries(d.deleted || {}).map(([t, n]) => `${t} ${n}`).join(' · ')}.`;
+      msg.textContent = 'Boutique supprimée (rétablissable).';
       document.getElementById('deleteShopConfirm').value = '';
       sel.value = '';
       await loadDeleteShops();
+      await loadDeletedShops();
       await loadHealth(true);
     } catch {
       msg.className = 'hint err';
       msg.textContent = 'Suppression impossible. Réessayez.';
+    } finally { btn.disabled = false; }
+  });
+
+  async function loadDeletedShops() {
+    const sel = document.getElementById('restoreShop');
+    if (!sel) return;
+    const state = document.getElementById('restoreShopState');
+    sel.innerHTML = '<option value="">Choisissez une boutique</option>';
+    if (state) { state.className = 'hint'; state.textContent = ''; }
+    try {
+      const r = await fetch('/api/admin/users?deleted=1', { credentials: 'same-origin', cache: 'no-store' });
+      if (!r.ok) return;
+      const d = await r.json().catch(() => ({}));
+      const list = d.users || [];
+      let soonest = null;
+      for (const u of list) {
+        const opt = document.createElement('option');
+        opt.value = u.id;
+        /* Le compte à rebours se lit dans la liste : on voit, avant de
+           choisir, combien de jours il reste pour rétablir la boutique. */
+        const left = u.purgeIn == null ? null : Number(u.purgeIn);
+        const days = left == null ? '' : left <= 0 ? ' · effacée aujourd’hui' : ` · effacée dans ${num(left)} jour(s)`;
+        opt.textContent = (u.label || u.who || u.id) + days;
+        sel.appendChild(opt);
+        if (left != null && (soonest === null || left < soonest)) soonest = left;
+      }
+      if (state) {
+        state.textContent = !list.length
+          ? 'Aucune boutique supprimée : rien à rétablir.'
+          : soonest === null
+            ? `${num(list.length)} boutique(s) supprimée(s).`
+            : soonest <= 0
+              ? `${num(list.length)} boutique(s) supprimée(s) · la plus ancienne est effacée aujourd’hui.`
+              : `${num(list.length)} boutique(s) supprimée(s) · la plus ancienne est effacée dans ${num(soonest)} jour(s).`;
+      }
+    } catch { /* sans liste, le bouton reste inactif */ }
+  }
+  const restoreShopGo = document.getElementById('restoreShopGo');
+  if (restoreShopGo) restoreShopGo.addEventListener('click', async () => {
+    const btn = restoreShopGo;
+    const msg = document.getElementById('restoreShopMsg');
+    const sel = document.getElementById('restoreShop');
+    const id = sel.value;
+    const confirm = document.getElementById('restoreShopConfirm').value.trim();
+    msg.className = 'hint';
+    if (!id) { msg.className = 'hint err'; msg.textContent = 'Choisissez d’abord une boutique.'; return; }
+    if (confirm.toUpperCase() !== 'RESTAURER') { msg.className = 'hint err'; msg.textContent = 'Écrivez RESTAURER pour confirmer.'; return; }
+    btn.disabled = true;
+    msg.textContent = 'Rétablissement…';
+    try {
+      const r = await fetch('/api/admin/restore-shop', {
+        method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ id, confirm }),
+      });
+      if (r.status === 401) { showLogin('Votre session a expiré. Entrez le code à nouveau.'); return; }
+      const d = await r.json().catch(() => ({}));
+      if (r.status === 400) { msg.className = 'hint err'; msg.textContent = 'Le serveur demande la confirmation RESTAURER.'; return; }
+      if (r.status === 404) { msg.className = 'hint err'; msg.textContent = 'Boutique introuvable ou pas supprimée.'; return; }
+      if (!r.ok) throw new Error();
+      msg.className = 'hint ok';
+      msg.textContent = 'Boutique rétablie.';
+      document.getElementById('restoreShopConfirm').value = '';
+      sel.value = '';
+      await loadDeletedShops();
+      await loadDeleteShops();
+      await loadHealth(true);
+    } catch {
+      msg.className = 'hint err';
+      msg.textContent = 'Rétablissement impossible. Réessayez.';
+    } finally { btn.disabled = false; }
+  });
+
+  /* Purge définitive : le nombre de jours est demandé, la confirmation est
+     écrite, puis la suppression ne se défait pas. */
+  document.getElementById('purgeGo').addEventListener('click', async () => {
+    const btn = document.getElementById('purgeGo');
+    const msg = document.getElementById('purgeMsg');
+    const field = document.getElementById('purgeDays').value.trim();
+    const asked = field === '' ? 30 : Number(field);
+    const confirm = document.getElementById('purgeConfirm').value.trim();
+    msg.className = 'hint';
+    if (!Number.isFinite(asked) || asked < 0) { msg.className = 'hint err'; msg.textContent = 'Entrez un nombre de jours entre 0 et 365.'; return; }
+    const days = Math.min(365, Math.round(asked));
+    if (confirm.toUpperCase() !== 'PURGER') { msg.className = 'hint err'; msg.textContent = 'Écrivez PURGER pour confirmer.'; return; }
+    if (!window.confirm(`Effacer pour de bon les boutiques supprimées depuis plus de ${days} jour(s) ?\n\nCette action ne se défait pas.`)) {
+      msg.textContent = 'Purge annulée.';
+      return;
+    }
+    btn.disabled = true;
+    msg.textContent = 'Purge…';
+    try {
+      const r = await fetch('/api/admin/purge-deleted', {
+        method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ days, confirm }),
+      });
+      if (r.status === 401) { showLogin('Votre session a expiré. Entrez le code à nouveau.'); return; }
+      const d = await r.json().catch(() => ({}));
+      if (r.status === 400) { msg.className = 'hint err'; msg.textContent = 'Le serveur demande la confirmation PURGER.'; return; }
+      if (!r.ok) throw new Error();
+      msg.className = Number(d.failed) ? 'hint err' : 'hint ok';
+      msg.textContent = Number(d.failed)
+        ? `${num(d.purged)} boutique(s) effacée(s), ${num(d.failed)} non effacée(s) : le serveur a refusé. Réessayez.`
+        : Number(d.purged)
+          ? `${num(d.purged)} boutique(s) effacée(s) pour de bon.`
+          : 'Rien à purger : aucune boutique supprimée depuis ce délai.';
+      document.getElementById('purgeConfirm').value = '';
+      await loadDeletedShops();
+      await loadDeleteShops();
+      await loadHealth(true);
+    } catch {
+      msg.className = 'hint err';
+      msg.textContent = 'Purge impossible. Réessayez.';
     } finally { btn.disabled = false; }
   });
 

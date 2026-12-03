@@ -1,7 +1,9 @@
 // Vérifie en local ce que la production doit servir, sans rien modifier.
 //
 //   node scripts/check-local.mjs          (ou `npm run check-local`)
-//   CHECK_PORT=8899 npm run check-local  (si le port 8796 est pris)
+//   CHECK_PORT=8899 npm run check-local  (pour forcer le port du premier
+//                                          serveur ; les autres restent
+//                                          choisis par le système)
 //
 // Contrôlé : accueil, six pages légales (langue, sens arabe, canonical,
 // pied de page lisible), page inconnue servie en 404, sitemap, robots, et le
@@ -14,12 +16,34 @@
 import { spawn, spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const PORT = Number(process.env.CHECK_PORT || 8796);
+/* Ports libres : le système en donne un, puis on le relâche juste avant de
+   démarrer Wrangler. Deux vérifications lancées en même temps, ou un serveur
+   resté ouvert sur 8796, ne se disputent donc plus le port. CHECK_PORT force
+   seulement le port du premier serveur. */
+const freePort = () => new Promise((done, fail) => {
+    const probe = net.createServer();
+    probe.unref();
+    probe.once('error', fail);
+    probe.listen(0, '127.0.0.1', () => {
+        const { port } = probe.address();
+        probe.close(() => done(port));
+    });
+});
+async function distinctPort(taken) {
+    for (let i = 0; i < 10; i += 1) {
+        const port = await freePort();
+        if (!taken.includes(port)) return port;
+    }
+    return freePort();
+}
+const PORT = Number(process.env.CHECK_PORT) || await distinctPort([]);
+const INSPECTOR = await distinctPort([PORT]);
 const BASE = `http://127.0.0.1:${PORT}`;
 /* Base D1 de test et fichiers de Wrangler : hors du projet, effacés à la fin. */
 const STATE = fs.mkdtempSync(path.join(os.tmpdir(), 'assistant-commercial-check-'));
@@ -70,6 +94,7 @@ function start() {
         'npx', 'wrangler', 'dev',
         '--port', String(PORT),
         '--ip', '127.0.0.1',
+        '--inspector-port', String(INSPECTOR),
         '--persist-to', JSON.stringify(STATE),
         '--var', JSON.stringify(`ADMIN_EMAILS:${EMAIL}`),
         '--var', JSON.stringify(`ADMIN_CODE:${CODE}`),
@@ -263,6 +288,40 @@ async function audience() {
     check('e-mail déjà pris · ligne ignorée',
         clash.status === 200 && clashBody?.restored?.users === 0 && (clashBody.errors || []).length > 0,
         clashBody ? JSON.stringify(clashBody.errors) : 'HTTP ' + clash.status);
+    /* Un fichier ne peut pas injecter un état de suppression : la colonne
+       deleted est ignorée, le compte reste actif. */
+    const stripUser = await restorePost({
+        confirm: 'RESTAURER',
+        tables: { users: [{ id: 'check-restore', email: 'restore@local.test', phone: null, phone_digits: null, pass: 'x', salt: 'y', created: 1, deleted: 1, deleted_at: 999 }] },
+    });
+    const stripBody = stripUser.ok ? await stripUser.json().catch(() => null) : null;
+    check('colonne deleted ignorée à la restauration',
+        stripUser.status === 200 && (stripBody?.errors || []).length === 0,
+        stripBody ? JSON.stringify(stripBody.restored) : 'HTTP ' + stripUser.status);
+
+    /* Un fichier ne peut pas ressusciter un compte supprimé : la ligne est
+       ignorée et la restauration passe par « Rétablir ». */
+    await restorePost({
+        confirm: 'RESTAURER',
+        tables: { users: [{ id: 'check-delres', email: 'delres@local.test', phone: null, phone_digits: null, pass: 'x', salt: 'y', created: 1 }] },
+    });
+    await fetch(`${BASE}/api/admin/delete-shop`, {
+        method: 'POST', headers: { 'content-type': 'application/json', cookie: jar },
+        body: JSON.stringify({ id: 'check-delres', confirm: 'SUPPRIMER' }),
+    });
+    const resUser = await restorePost({
+        confirm: 'RESTAURER',
+        tables: { users: [{ id: 'check-delres', email: 'delres@local.test', phone: null, phone_digits: null, pass: 'x', salt: 'y', created: 1 }] },
+    });
+    const resBody = resUser.ok ? await resUser.json().catch(() => null) : null;
+    check('compte supprimé · résurrection bloquée',
+        resUser.status === 200 && (resBody?.errors || []).length > 0,
+        resBody ? JSON.stringify(resBody.errors) : 'HTTP ' + resUser.status);
+    /* remise en état */
+    await fetch(`${BASE}/api/admin/restore-shop`, {
+        method: 'POST', headers: { 'content-type': 'application/json', cookie: jar },
+        body: JSON.stringify({ id: 'check-delres', confirm: 'RESTAURER' }),
+    });
     const afterRestore = await health();
     check('restauration visible dans la santé', Number(afterRestore.body?.counts?.users) >= 1,
         `${afterRestore.body?.counts?.users} compte(s) après restauration`);
@@ -290,7 +349,11 @@ async function audience() {
     const shopList = globalThis.RestoreShops && typeof globalThis.RestoreShops.list === 'function'
         ? globalThis.RestoreShops.list(shopFile) : [];
     const shopLabel = (id) => (shopList.find((shop) => shop.id === id) || {}).label || '';
-    check('liste des boutiques · une ligne par compte', shopList.length === 3,
+    /* Chaque compte ne fait qu'une ligne, quel que soit le nombre d'autres
+       comptes créés par les vérifications précédentes : le test ne dépend
+       plus de leur ordre. */
+    check('liste des boutiques · une ligne par compte',
+        ['check-restore', 'check-noshop', 'check-sameshop'].every((rid) => shopList.filter((shop) => shop.id === rid).length === 1),
         `${shopList.length} boutique(s) · ${shopList.map((shop) => shop.label).join(' | ') || '—'}`);
     check('liste des boutiques · nom de la boutique',
         shopLabel('check-restore') === 'test · restore@local.test', shopLabel('check-restore') || 'absente');
@@ -329,6 +392,187 @@ async function audience() {
     check('suppression · compteurs mis à jour',
         Number(afterDel.body?.counts?.users) === Number(beforeDel.body?.counts?.users) - 1,
         `${beforeDel.body?.counts?.users} → ${afterDel.body?.counts?.users}`);
+    /* Jours avant l'effacement automatique : la liste des boutiques supprimées
+       les donne, et le serveur les compte (trente jours après la suppression).
+       La page d'administration porte l'indicateur qui les affiche. */
+    const deletedList = await fetch(`${BASE}/api/admin/users?deleted=1`, { headers: { cookie: jar } });
+    const deletedBody = deletedList.ok ? await deletedList.json().catch(() => null) : null;
+    const goneShop = ((deletedBody && deletedBody.users) || []).find((u) => u.id === 'check-restore') || null;
+    check('jours avant l’effacement · trente jours annoncés',
+        !!goneShop && Number(goneShop.purgeIn) === 30,
+        goneShop ? `${goneShop.purgeIn} jour(s)` : 'boutique absente de la liste');
+    const adminDays = await fetch(`${BASE}/admin`, { headers: { cookie: jar } });
+    check('jours avant l’effacement · indiqué sur la page',
+        adminDays.ok && (await adminDays.text()).includes('restoreShopState'),
+        'HTTP ' + adminDays.status);
+    /* Concurrence : deux suppressions simultanées du même compte ne cassent
+       pas le serveur et ne suppriment qu'une fois. */
+    const [c1, c2] = await Promise.all([
+        fetch(`${BASE}/api/admin/delete-shop`, { method: 'POST', headers: { 'content-type': 'application/json', cookie: jar }, body: JSON.stringify({ id: 'check-restore', confirm: 'SUPPRIMER' }) }),
+        fetch(`${BASE}/api/admin/delete-shop`, { method: 'POST', headers: { 'content-type': 'application/json', cookie: jar }, body: JSON.stringify({ id: 'check-restore', confirm: 'SUPPRIMER' }) }),
+    ]);
+    check('concurrence · pas de crash', c1.status === 404 || c2.status === 404 || c1.status === 400 || c2.status === 400,
+        `HTTP ${c1.status} / ${c2.status}`);
+
+    /* Suppression douce : la boutique est marquée, pas effacée ; on peut la
+       rétablir et le journal d'administration la retient. */
+    const auditBefore = await fetch(`${BASE}/api/admin/log`, { headers: { cookie: jar } });
+    const auditBody = auditBefore.ok ? await auditBefore.json().catch(() => null) : null;
+    check('journal admin · lecture',
+        auditBefore.status === 200 && Array.isArray(auditBody && auditBody.entries),
+        'HTTP ' + auditBefore.status);
+    const restoreNoConfirm = await fetch(`${BASE}/api/admin/restore-shop`, {
+        method: 'POST', headers: { 'content-type': 'application/json', cookie: jar },
+        body: JSON.stringify({ id: 'check-restore' }),
+    });
+    check('rétablissement · confirmation requise', restoreNoConfirm.status === 400,
+        'HTTP ' + restoreNoConfirm.status);
+    const restoreUnknown = await fetch(`${BASE}/api/admin/restore-shop`, {
+        method: 'POST', headers: { 'content-type': 'application/json', cookie: jar },
+        body: JSON.stringify({ id: 'inexistant', confirm: 'RESTAURER' }),
+    });
+    check('rétablissement · inconnu refusé', restoreUnknown.status === 404,
+        'HTTP ' + restoreUnknown.status);
+    const restoreShop = await fetch(`${BASE}/api/admin/restore-shop`, {
+        method: 'POST', headers: { 'content-type': 'application/json', cookie: jar },
+        body: JSON.stringify({ id: 'check-restore', confirm: 'RESTAURER' }),
+    });
+    check('rétablissement · boutique rétablie', restoreShop.status === 200,
+        'HTTP ' + restoreShop.status);
+    const purgeAnon = await fetch(`${BASE}/api/admin/purge-deleted`, {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ days: 30, confirm: 'PURGER' }),
+    });
+    check('purge supprimés · réservée à l’administration', purgeAnon.status === 401,
+        'HTTP ' + purgeAnon.status);
+    const purgeNoConfirm = await fetch(`${BASE}/api/admin/purge-deleted`, {
+        method: 'POST', headers: { 'content-type': 'application/json', cookie: jar },
+        body: JSON.stringify({ days: 30 }),
+    });
+    check('purge supprimés · confirmation requise', purgeNoConfirm.status === 400,
+        'HTTP ' + purgeNoConfirm.status);
+    /* Une boutique supprimée il y a un instant reste : trente jours doivent
+       passer avant que l'entretien l'efface. Elle est donc encore rétablie
+       juste après. */
+    const purgeRecent = await fetch(`${BASE}/api/admin/purge-deleted`, {
+        method: 'POST', headers: { 'content-type': 'application/json', cookie: jar },
+        body: JSON.stringify({ days: 30, confirm: 'PURGER' }),
+    });
+    const purgeRecentBody = purgeRecent.ok ? await purgeRecent.json().catch(() => null) : null;
+    check('purge supprimés · boutiques récentes conservées',
+        purgeRecent.status === 200 && Number(purgeRecentBody?.purged) === 0,
+        `HTTP ${purgeRecent.status} · ${purgeRecentBody?.purged} purge(s)`);
+    const afterUndelete = await health();
+    check('rétablissement · compteurs mis à jour',
+        Number(afterUndelete.body?.counts?.users) === Number(beforeDel.body?.counts?.users),
+        `${afterDel.body?.counts?.users} → ${afterUndelete.body?.counts?.users}`);
+
+    /* Purge définitive : une boutique supprimée puis purgée (« 0 jour »)
+       disparaît pour de bon, ses données avec elle, et ne peut plus être
+       rétablie. Les autres comptes restent en place. */
+    const beforePurge = await health();
+    const delGone = await fetch(`${BASE}/api/admin/delete-shop`, {
+        method: 'POST', headers: { 'content-type': 'application/json', cookie: jar },
+        body: JSON.stringify({ id: 'check-noshop', confirm: 'SUPPRIMER' }),
+    });
+    check('purge définitive · boutique supprimée', delGone.status === 200, 'HTTP ' + delGone.status);
+    const purgeNow = await fetch(`${BASE}/api/admin/purge-deleted`, {
+        method: 'POST', headers: { 'content-type': 'application/json', cookie: jar },
+        body: JSON.stringify({ days: 0, confirm: 'PURGER' }),
+    });
+    const purgeNowBody = purgeNow.ok ? await purgeNow.json().catch(() => null) : null;
+    check('purge définitive · boutique effacée',
+        purgeNow.status === 200 && Number(purgeNowBody?.purged) === 1 && Number(purgeNowBody?.failed) === 0,
+        `HTTP ${purgeNow.status} · ${purgeNowBody?.purged} purge(s) · ${purgeNowBody?.failed} échec(s)`);
+    const goneRestore = await fetch(`${BASE}/api/admin/restore-shop`, {
+        method: 'POST', headers: { 'content-type': 'application/json', cookie: jar },
+        body: JSON.stringify({ id: 'check-noshop', confirm: 'RESTAURER' }),
+    });
+    check('purge définitive · rétablissement refusé', goneRestore.status === 404,
+        'HTTP ' + goneRestore.status);
+    const afterPurge = await health();
+    check('purge définitive · compteurs mis à jour',
+        Number(afterPurge.body?.counts?.users) === Number(beforePurge.body?.counts?.users) - 1,
+        `${beforePurge.body?.counts?.users} → ${afterPurge.body?.counts?.users}`);
+}
+
+/* Concurrence réelle : serveur isolé, base D1 isolée, exactement deux
+   comptes actifs. Deux suppressions simultanées doivent en laisser partir
+   une seule et refuser l'autre (« last »), puis un compte reste actif. */
+async function concurrency() {
+    const PORT2 = await distinctPort([PORT, INSPECTOR]);
+    const INSPECTOR2 = await distinctPort([PORT, INSPECTOR, PORT2]);
+    const BASE2 = `http://127.0.0.1:${PORT2}`;
+    const STATE2 = fs.mkdtempSync(path.join(os.tmpdir(), 'assistant-commercial-conc-'));
+    const command = [
+        'npx', 'wrangler', 'dev',
+        '--port', String(PORT2),
+        '--ip', '127.0.0.1',
+        '--inspector-port', String(INSPECTOR2),
+        '--persist-to', JSON.stringify(STATE2),
+        '--var', JSON.stringify(`ADMIN_EMAILS:${EMAIL}`),
+        '--var', JSON.stringify(`ADMIN_CODE:${CODE}`),
+    ].join(' ');
+    const server = spawn(command, {
+        cwd: ROOT,
+        shell: true,
+        stdio: ['ignore', 'pipe', 'pipe'],
+        env: { ...process.env, NO_COLOR: '1', WRANGLER_SEND_METRICS: 'false' },
+    });
+    const keep = (chunk) => { log = (log + String(chunk)).slice(-4000); };
+    server.stdout.on('data', keep);
+    server.stderr.on('data', keep);
+    server.on('error', keep);
+    const stopServer = () => {
+        try {
+            if (process.platform === 'win32') spawnSync('taskkill', ['/pid', String(server.pid), '/T', '/F'], { stdio: 'ignore' });
+            else server.kill('SIGTERM');
+        } catch { /* rien à faire */ }
+        try { fs.rmSync(STATE2, { recursive: true, force: true }); } catch {}
+    };
+    try {
+        let up = false;
+        for (let i = 0; i < 120 && !up; i += 1) {
+            try { if ((await fetch(BASE2 + '/')).ok) up = true; } catch { /* pas encore */ }
+            if (!up) await sleep(1000);
+        }
+        if (!up) { check('concurrence · serveur isolé', false, 'Wrangler ne répond pas (voir le journal)'); return; }
+        const login = await fetch(`${BASE2}/api/admin/login`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', origin: BASE2 },
+            body: JSON.stringify({ email: EMAIL, code: CODE }),
+        });
+        const jar2 = (login.headers.getSetCookie ? login.headers.getSetCookie() : [login.headers.get('set-cookie') || ''])
+            .map((line) => String(line).split(';')[0].trim()).filter(Boolean).join('; ');
+        check('concurrence · connexion admin isolée', login.status === 200 && !!jar2, 'HTTP ' + login.status);
+        if (!jar2) return;
+        const seed = await fetch(`${BASE2}/api/admin/restore`, {
+            method: 'POST', headers: { cookie: jar2, 'content-type': 'application/json' },
+            body: JSON.stringify({ confirm: 'RESTAURER', tables: { users: [
+                { id: 'conc-a', email: 'conc-a@local.test', phone: null, phone_digits: null, pass: 'x', salt: 'y', created: 1 },
+                { id: 'conc-b', email: 'conc-b@local.test', phone: null, phone_digits: null, pass: 'x', salt: 'y', created: 1 },
+            ] } }),
+        });
+        check('concurrence · deux comptes actifs', seed.status === 200, 'HTTP ' + seed.status);
+        const del = (id) => fetch(`${BASE2}/api/admin/delete-shop`, {
+            method: 'POST', headers: { cookie: jar2, 'content-type': 'application/json' },
+            body: JSON.stringify({ id, confirm: 'SUPPRIMER' }),
+        });
+        const [a, b] = await Promise.all([del('conc-a'), del('conc-b')]);
+        const statuses = [a.status, b.status].sort((x, y) => x - y);
+        const lost = a.status === 400 ? a : b.status === 400 ? b : null;
+        const lostBody = lost ? await lost.json().catch(() => null) : null;
+        check('concurrence réelle · une seule suppression sur deux',
+            statuses[0] === 200 && statuses[1] === 400 && lostBody?.error === 'last',
+            `HTTP ${a.status} / ${b.status}`);
+        const concHealth = await fetch(`${BASE2}/api/admin/health?fresh=1`, { headers: { cookie: jar2 } });
+        const concBody = concHealth.ok ? await concHealth.json().catch(() => null) : null;
+        check('concurrence réelle · un compte reste actif',
+            Number(concBody?.counts?.users) === 1,
+            `HTTP ${concHealth.status} · ${concBody?.counts?.users} compte(s)`);
+    } finally {
+        stopServer();
+    }
 }
 
 async function main() {
@@ -336,12 +580,13 @@ async function main() {
     start();
     try {
         if (!(await ready())) {
-            check('serveur de test', false, 'Wrangler ne répond pas (port occupé ? CHECK_PORT=8899)');
+            check('serveur de test', false, 'Wrangler ne répond pas (journal ci-dessous · CHECK_PORT=8899 pour forcer un port)');
             console.log('\n' + log.trim().split('\n').slice(-12).join('\n'));
             return;
         }
         await pages();
         await audience();
+        await concurrency();
     } catch (error) {
         check('vérification', false, error && error.message ? error.message : String(error));
     } finally {
