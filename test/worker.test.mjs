@@ -10,9 +10,9 @@ import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const source = fs.readFileSync(path.join(root, 'worker.js'), 'utf8')
-  + '\nexport { maskState, restoreMasked, publicUser, parsePerms, publicDocHtml, cleanSrc, SIGNUP_LIMIT, SIGNUP_WINDOW_MS, signupGuard, API_LIMIT, API_WINDOW_MS, apiLimitReached, appCsp, cspReportOnly, cspReportOf, newRefCode, refSrc, isAdmin, extendPremium, canAddStaff, isPremiumUntil, validSupportWa, adminToken, adminFromToken, newPremiumCode, codeExpired, newResetCode, normalizeResetCode, OFFICIAL_URL_RE, adminCodes, codeForAdmin, adminSigningKey, stripeEvent, unlockPatterns, loginFailRate, sessionHardEnd, lockFor, SESSION_MAX_DAYS, SESSION_DAYS, sessionDays, SESSION_DAYS_PROTECTED, CAPTCHA_AFTER, IP_RE, newAdminCode, totpAt, totpOk, totpMatch, adminTotps, csvOf, newBackupCode, normalizeBackupCode, issueBackupCodes, useBackupCode, backupCodesLeft, expireStalePayments, PENDING_DAYS, needsExpiryWarning, needsApprovalAlert, PAY_WARN_DAYS, APPROVAL_ALERT_HOURS, smsReady, sendResetSms, sendSms, newPhoneCode, normalizePhoneCode, sendVerifySms, permViolation, forgotReply, b32encode, newTotpSecret, totpUri, purgeDeletedShops, purgeExpired, DELETED_KEEP_DAYS };\n';
+  + '\nexport { maskState, restoreMasked, publicUser, parsePerms, publicDocHtml, cleanSrc, SIGNUP_LIMIT, SIGNUP_WINDOW_MS, signupGuard, API_LIMIT, API_WINDOW_MS, apiLimitReached, appCsp, cspReportOnly, cspReportOf, newRefCode, refSrc, isAdmin, extendPremium, canAddStaff, isPremiumUntil, validSupportWa, adminToken, adminFromToken, newPremiumCode, codeExpired, newResetCode, normalizeResetCode, OFFICIAL_URL_RE, adminCodes, codeForAdmin, adminSigningKey, stripeEvent, unlockPatterns, loginFailRate, sessionHardEnd, lockFor, SESSION_MAX_DAYS, SESSION_DAYS, sessionDays, SESSION_DAYS_PROTECTED, CAPTCHA_AFTER, IP_RE, newAdminCode, totpAt, totpOk, totpMatch, adminTotps, csvOf, newBackupCode, normalizeBackupCode, issueBackupCodes, useBackupCode, backupCodesLeft, expireStalePayments, PENDING_DAYS, needsExpiryWarning, needsApprovalAlert, PAY_WARN_DAYS, APPROVAL_ALERT_HOURS, smsReady, sendResetSms, sendSms, newPhoneCode, normalizePhoneCode, sendVerifySms, permViolation, forgotReply, b32encode, newTotpSecret, totpUri, purgeDeletedShops, purgeExpired, DELETED_KEEP_DAYS, logNames };\n';
 const mod = await import('data:text/javascript;base64,' + Buffer.from(source, 'utf8').toString('base64'));
-const { maskState, restoreMasked, publicUser, parsePerms, publicDocHtml, cleanSrc, SIGNUP_LIMIT, SIGNUP_WINDOW_MS, signupGuard, API_LIMIT, API_WINDOW_MS, apiLimitReached, appCsp, cspReportOnly, cspReportOf, newRefCode, refSrc, isAdmin, extendPremium, canAddStaff, isPremiumUntil, validSupportWa, adminToken, adminFromToken, newPremiumCode, codeExpired, newResetCode, normalizeResetCode, OFFICIAL_URL_RE, adminCodes, codeForAdmin, adminSigningKey, stripeEvent, unlockPatterns, loginFailRate, sessionHardEnd, lockFor, SESSION_MAX_DAYS, SESSION_DAYS, sessionDays, SESSION_DAYS_PROTECTED, CAPTCHA_AFTER, IP_RE, newAdminCode, totpAt, totpOk, totpMatch, adminTotps, csvOf, newBackupCode, normalizeBackupCode, issueBackupCodes, useBackupCode, backupCodesLeft, expireStalePayments, PENDING_DAYS, needsExpiryWarning, needsApprovalAlert, PAY_WARN_DAYS, APPROVAL_ALERT_HOURS, smsReady, sendResetSms, sendSms, newPhoneCode, normalizePhoneCode, sendVerifySms, permViolation, forgotReply, b32encode, newTotpSecret, totpUri, purgeDeletedShops, purgeExpired, DELETED_KEEP_DAYS } = mod;
+const { maskState, restoreMasked, publicUser, parsePerms, publicDocHtml, cleanSrc, SIGNUP_LIMIT, SIGNUP_WINDOW_MS, signupGuard, API_LIMIT, API_WINDOW_MS, apiLimitReached, appCsp, cspReportOnly, cspReportOf, newRefCode, refSrc, isAdmin, extendPremium, canAddStaff, isPremiumUntil, validSupportWa, adminToken, adminFromToken, newPremiumCode, codeExpired, newResetCode, normalizeResetCode, OFFICIAL_URL_RE, adminCodes, codeForAdmin, adminSigningKey, stripeEvent, unlockPatterns, loginFailRate, sessionHardEnd, lockFor, SESSION_MAX_DAYS, SESSION_DAYS, sessionDays, SESSION_DAYS_PROTECTED, CAPTCHA_AFTER, IP_RE, newAdminCode, totpAt, totpOk, totpMatch, adminTotps, csvOf, newBackupCode, normalizeBackupCode, issueBackupCodes, useBackupCode, backupCodesLeft, expireStalePayments, PENDING_DAYS, needsExpiryWarning, needsApprovalAlert, PAY_WARN_DAYS, APPROVAL_ALERT_HOURS, smsReady, sendResetSms, sendSms, newPhoneCode, normalizePhoneCode, sendVerifySms, permViolation, forgotReply, b32encode, newTotpSecret, totpUri, purgeDeletedShops, purgeExpired, DELETED_KEEP_DAYS, logNames } = mod;
 const { variant } = await import(new URL('../scripts/presentation.mjs', import.meta.url).href);
 
 /* Purge automatique (« entretien ») : ce que le serveur efface seul, et ce
@@ -69,7 +69,7 @@ test('purge automatique · seuil de trente jours et journal', async () => {
   assert.ok(Math.abs(wait - DELETED_KEEP_DAYS * 86400000) < 5000,
     `seuil à ${Math.round(wait / 86400000)} jour(s)`);
   /* La boutique ancienne part avec son état ; le journal reste. */
-  assert.ok(effaces(log).some((x) => /^DELETE FROM state WHERE user_id = \?$/.test(x.sql) && x.args[0] === 'old-shop'));
+  assert.ok(effaces(log).some((x) => /^DELETE FROM state WHERE user_id = \? AND EXISTS/.test(x.sql) && x.args[0] === 'old-shop'));
   assert.ok(effaces(log).some((x) => /^DELETE FROM users WHERE id = \? AND COALESCE\(deleted, 0\) = 1$/.test(x.sql)));
   assert.ok(effaces(log).every((x) => !/^DELETE FROM docs WHERE/.test(x.sql)),
     'la table docs n’existe pas : elle ne doit jamais être citée');
@@ -119,6 +119,25 @@ test('purge · base en panne, aucune fausse réussite', async () => {
 test('purge · un lot refusé est compté, jamais caché', async () => {
   const { env } = fakeDb({ ids: ['gone-1'], failFor: ['gone-1'] });
   assert.deepEqual(await purgeDeletedShops(env, Date.now()), { purged: 0, failed: ['gone-1'] });
+});
+
+test('purge · chaque effacement garde « encore supprimée »', async () => {
+  const { env, log } = fakeDb({ ids: ['gone-1'] });
+  await purgeDeletedShops(env, Date.now());
+  const stmts = log.find((x) => x.call === 'batch').sqls;
+  const guarded = stmts.filter((x) => !/^DELETE FROM users WHERE/.test(x.sql));
+  assert.ok(guarded.length >= 10, `${guarded.length} effacement(s) gardé(s)`);
+  for (const s of guarded) {
+    assert.match(s.sql, /AND EXISTS \(SELECT 1 FROM users WHERE id = \? AND COALESCE\(deleted, 0\) = 1\)$/, s.sql);
+    assert.equal(s.args[s.args.length - 1], 'gone-1', s.sql);
+  }
+});
+
+test('journal · trois noms puis « et N autre(s) »', async () => {
+  assert.equal(logNames([]), '');
+  assert.equal(logNames(['une']), 'une');
+  assert.equal(logNames(['a', 'b', 'c']), 'a · b · c');
+  assert.equal(logNames(['a', 'b', 'c', 'd', 'e']), 'a · b · c · et 2 autre(s)');
 });
 
 const OWNER = 'owner-1';

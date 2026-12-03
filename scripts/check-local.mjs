@@ -507,6 +507,45 @@ async function audience() {
     check('purge définitive · compteurs mis à jour',
         Number(afterPurge.body?.counts?.users) === Number(beforePurge.body?.counts?.users) - 1,
         `${beforePurge.body?.counts?.users} → ${afterPurge.body?.counts?.users}`);
+
+    /* Réessai de la purge, exercé contre le serveur local : refusé sans
+       session ou sans le mot PURGER, puis il reprend les boutiques dues.
+       Une suppression récente n'est jamais touchée et reste rétablissable. */
+    const retryAnon = await fetch(`${BASE}/api/admin/purge-retry`, {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ confirm: 'PURGER' }),
+    });
+    check('réessai purge · réservé à l’administration', retryAnon.status === 401,
+        'HTTP ' + retryAnon.status);
+    const retryNoConfirm = await fetch(`${BASE}/api/admin/purge-retry`, {
+        method: 'POST', headers: { 'content-type': 'application/json', cookie: jar },
+        body: JSON.stringify({}),
+    });
+    check('réessai purge · confirmation requise', retryNoConfirm.status === 400,
+        'HTTP ' + retryNoConfirm.status);
+    const retrySeed = await restorePost({
+        confirm: 'RESTAURER',
+        tables: { users: [{ id: 'check-retry', email: 'retry@local.test', phone: null, phone_digits: null, pass: 'x', salt: 'y', created: 1 }] },
+    });
+    await fetch(`${BASE}/api/admin/delete-shop`, {
+        method: 'POST', headers: { 'content-type': 'application/json', cookie: jar },
+        body: JSON.stringify({ id: 'check-retry', confirm: 'SUPPRIMER' }),
+    });
+    const retryNow = await fetch(`${BASE}/api/admin/purge-retry`, {
+        method: 'POST', headers: { 'content-type': 'application/json', cookie: jar },
+        body: JSON.stringify({ confirm: 'PURGER' }),
+    });
+    const retryBody = retryNow.ok ? await retryNow.json().catch(() => null) : null;
+    check('réessai purge · suppression récente conservée',
+        retrySeed.status === 200 && retryNow.status === 200
+            && Number(retryBody?.due) === 0 && Number(retryBody?.purged) === 0,
+        `HTTP ${retryNow.status} · ${retryBody?.due} due(s) · ${retryBody?.purged} purge(s)`);
+    const retryRestore = await fetch(`${BASE}/api/admin/restore-shop`, {
+        method: 'POST', headers: { 'content-type': 'application/json', cookie: jar },
+        body: JSON.stringify({ id: 'check-retry', confirm: 'RESTAURER' }),
+    });
+    check('réessai purge · boutique rétablie', retryRestore.status === 200,
+        'HTTP ' + retryRestore.status);
 }
 
 /* Concurrence réelle : serveur isolé, base D1 isolée, exactement deux

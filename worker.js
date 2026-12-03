@@ -1050,12 +1050,15 @@ async function purgeExpired(env) {
        silence : elle reste à retenter, et le journal le dit. */
     if (gone && gone.failed.length) {
       await adminLog(env, 'entretien', 'purge-failed', null,
-        `${gone.failed.length} non purgée(s) : ${gone.failed.join(' · ').slice(0, 300)}`);
+        `${gone.failed.length} non purgée(s) : ${logNames(gone.failed)}`);
     }
-    /* La date d'entretien n'est écrite qu'après le travail : un lot en panne
-       est retenté à la requête suivante, pas repoussé de vingt-quatre heures. */
-    await env.DB.prepare("INSERT INTO app_config (key, value) VALUES ('purgeAt', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
-      .bind(String(now)).run();
+    /* La date d'entretien n'est écrite qu'après le travail, et seulement si
+       les boutiques ont pu être lues : une lecture en panne est retentée à la
+       requête suivante, pas repoussée de vingt-quatre heures. */
+    if (gone) {
+      await env.DB.prepare("INSERT INTO app_config (key, value) VALUES ('purgeAt', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
+        .bind(String(now)).run();
+    }
   } catch (e) {
     /* Un entretien raté ne doit jamais faire échouer la requête du commerçant. */
     console.warn('purge', e && e.message);
@@ -1093,19 +1096,27 @@ async function purgeDeletedShops(env, cutoff) {
   for (const shop of shops) {
     const id = shop.id;
     try {
+      /* Chaque effacement est gardé par « encore supprimée » : un
+         rétablissement concurrent fait échouer la garde, et la boutique
+         garde toutes ses données. Le lot est atomique : la garde et
+         l'effacement ne se séparent pas. */
+      const kept = 'EXISTS (SELECT 1 FROM users WHERE id = ? AND COALESCE(deleted, 0) = 1)';
+      const owned = (table, column) => env.DB.prepare(`DELETE FROM ${table} WHERE ${column} = ? AND ${kept}`).bind(id, id);
       await env.DB.batch([
-        env.DB.prepare('DELETE FROM state WHERE user_id = ?').bind(id),
-        env.DB.prepare('DELETE FROM state_history WHERE user_id = ?').bind(id),
-        env.DB.prepare('DELETE FROM public_docs WHERE user_id = ?').bind(id),
-        env.DB.prepare('DELETE FROM payments WHERE user_id = ?').bind(id),
-        env.DB.prepare('DELETE FROM sessions WHERE user_id = ?').bind(id),
-        env.DB.prepare('DELETE FROM resets WHERE user_id = ?').bind(id),
-        env.DB.prepare('DELETE FROM reset_codes WHERE user_id = ?').bind(id),
-        env.DB.prepare('DELETE FROM phone_codes WHERE user_id = ?').bind(id),
-        env.DB.prepare('DELETE FROM mail_log WHERE user_id = ?').bind(id),
-        env.DB.prepare('DELETE FROM security_log WHERE user_id = ?').bind(id),
-        env.DB.prepare('DELETE FROM premium_codes WHERE for_user = ? OR used_by = ?').bind(id, id),
-        env.DB.prepare('DELETE FROM invites WHERE owner_id = ?').bind(id),
+        owned('state', 'user_id'),
+        owned('state_history', 'user_id'),
+        owned('public_docs', 'user_id'),
+        owned('payments', 'user_id'),
+        owned('sessions', 'user_id'),
+        owned('resets', 'user_id'),
+        owned('reset_codes', 'user_id'),
+        owned('phone_codes', 'user_id'),
+        owned('mail_log', 'user_id'),
+        owned('security_log', 'user_id'),
+        /* Codes Premium : réservés à la boutique ou utilisés par elle. */
+        env.DB.prepare(`DELETE FROM premium_codes WHERE (for_user = ? OR used_by = ?) AND ${kept}`).bind(id, id, id),
+        owned('invites', 'owner_id'),
+        /* Le compte part en dernier, avec la même garde. */
         env.DB.prepare('DELETE FROM users WHERE id = ? AND COALESCE(deleted, 0) = 1').bind(id),
       ]);
       purged += 1;
@@ -1116,6 +1127,15 @@ async function purgeDeletedShops(env, cutoff) {
     }
   }
   return { purged, failed };
+}
+
+/* Détail du journal : trois noms, puis « et N autre(s) ». Une ligne de
+   journal ne porte pas des dizaines de noms tronqués au milieu d'un mot. */
+function logNames(names, keep = 3) {
+  const list = (names || []).map((x) => String(x || '')).filter(Boolean);
+  if (!list.length) return '';
+  const head = list.slice(0, keep).join(' · ');
+  return list.length > keep ? `${head} · et ${list.length - keep} autre(s)` : head;
 }
 
 async function readBody(request) {
@@ -2894,9 +2914,29 @@ async function api(request, env, url, ctx) {
     await adminLog(env, admin.email, 'purge-deleted', null, `${result.purged} boutique(s) purgée(s) (>${days} j)`);
     /* Un lot refusé laisse une ligne au journal, et l'administration le voit
        dans la réponse : une purge à moitié faite ne passe pas pour finie. */
-    if (result.failed.length) await adminLog(env, admin.email, 'purge-failed', null, `${result.failed.length} non purgée(s) : ${result.failed.join(' · ').slice(0, 300)}`);
+    if (result.failed.length) await adminLog(env, admin.email, 'purge-failed', null, `${result.failed.length} non purgée(s) : ${logNames(result.failed)}`);
     dropHealthCache();
     return json({ ok: true, purged: result.purged, failed: result.failed, days });
+  }
+
+  /* Réessai de la purge : relance tout de suite l'entretien des boutiques
+     supprimées depuis plus de trente jours, sans attendre le lendemain. Aucune
+     liste d'identifiants n'est gardée : le seuil fait le tri, donc une
+     suppression récente reste rétablissable. Un lot refusé est nommé, comme
+     pendant l'entretien. */
+  if (path === '/api/admin/purge-retry' && request.method === 'POST') {
+    const admin = await adminSession(request, env);
+    if (!admin) return json({ error: 'unauthorized' }, 401);
+    const body = await readBody(request);
+    if (String(body.confirm || '').trim().toUpperCase() !== 'PURGER') return json({ error: 'confirm' }, 400);
+    const cutoff = Date.now() - DELETED_KEEP_DAYS * 86400000;
+    const result = await purgeDeletedShops(env, cutoff);
+    if (!result) return json({ error: 'db' }, 500);
+    const due = result.purged + result.failed.length;
+    await adminLog(env, admin.email, 'purge-retry', null, `${result.purged} boutique(s) effacée(s) · ${result.failed.length} échec(s)`);
+    if (result.failed.length) await adminLog(env, admin.email, 'purge-failed', null, `${result.failed.length} non purgée(s) : ${logNames(result.failed)}`);
+    dropHealthCache();
+    return json({ ok: true, purged: result.purged, failed: result.failed, due });
   }
 
   /* État de santé de la base : ce que le tableau de bord ne montre pas —

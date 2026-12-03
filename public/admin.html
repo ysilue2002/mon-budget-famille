@@ -357,6 +357,9 @@
         <input id="purgeConfirm" type="text" autocomplete="off" spellcheck="false" placeholder="PURGER">
         <button class="btn out" id="purgeGo" type="button">Purger maintenant</button>
         <p class="hint" id="purgeMsg"></p>
+        <p class="hint" style="margin-top:0">Relance l'entretien des boutiques supprimées depuis plus de trente jours, sans attendre le lendemain ; une suppression récente reste rétablissable.</p>
+        <button class="btn out" id="purgeRetryGo" type="button">Relancer l'entretien maintenant</button>
+        <p class="hint" id="purgeRetryMsg"></p>
       </div>
       <div class="card">
         <h3>Taille des tables</h3>
@@ -1494,6 +1497,39 @@
     } catch {
       msg.className = 'hint err';
       msg.textContent = 'Purge impossible. Réessayez.';
+    } finally { btn.disabled = false; }
+  });
+
+  /* Réessai de la purge : relance l'entretien des boutiques dues sans
+     attendre le lendemain. Le serveur refait le tri à trente jours ; une
+     suppression récente n'est jamais touchée. */
+  const purgeRetryGo = document.getElementById('purgeRetryGo');
+  if (purgeRetryGo) purgeRetryGo.addEventListener('click', async () => {
+    const btn = purgeRetryGo;
+    const msg = document.getElementById('purgeRetryMsg');
+    msg.className = 'hint';
+    btn.disabled = true;
+    msg.textContent = 'Nouvelle tentative…';
+    try {
+      const r = await fetch('/api/admin/purge-retry', {
+        method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ confirm: 'PURGER' }),
+      });
+      if (r.status === 401) { showLogin('Votre session a expiré. Entrez le code à nouveau.'); return; }
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error();
+      const stuck = Array.isArray(d.failed) ? d.failed : [];
+      msg.className = stuck.length ? 'hint err' : 'hint ok';
+      msg.textContent = !Number(d.due)
+        ? 'Rien à reprendre : aucune boutique supprimée depuis plus de trente jours.'
+        : stuck.length
+          ? `${num(d.purged)} boutique(s) effacée(s), ${num(stuck.length)} encore bloquée(s) : ${stuck.slice(0, 3).join(', ')}. Réessayez plus tard.`
+          : `${num(d.purged)} boutique(s) effacée(s) pour de bon.`;
+      await loadDeletedShops();
+      await loadHealth(true);
+    } catch {
+      msg.className = 'hint err';
+      msg.textContent = 'Réessai impossible. Réessayez.';
     } finally { btn.disabled = false; }
   });
 
